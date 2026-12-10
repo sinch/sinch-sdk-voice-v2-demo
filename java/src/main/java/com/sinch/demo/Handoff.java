@@ -3,7 +3,6 @@ package com.sinch.demo;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sinch.sdk.SinchClient;
 import com.sinch.sdk.domains.voice.models.v2.calls.request.CallPatchRequest;
-import com.sinch.sdk.domains.voice.models.v2.destination.Phone;
 import com.sinch.sdk.domains.voice.models.v2.helpers.CommandsSequenceCreator;
 import com.sinch.sdk.domains.voice.models.v2.helpers.Destination;
 import com.sinch.sdk.domains.voice.models.v2.svaml.SvamlCommand;
@@ -56,68 +55,71 @@ public final class Handoff {
     String voice = config.ttsVoice();
     String whisper = WHISPER_PREFIX + summary;
     String whisperText = whisper.substring(0, Math.min(whisper.length(), MAX_SAY_LENGTH));
-    Phone from = Destination.phone(config.sinchNumber());
-    List<String> technicians = config.technicianNumbers();
-    // Whisper to the technician, then stop the music, join the customer and drop the AI.
-    Consumer<CommandsSequenceCreator> whisperAndBridge =
-        sequence ->
-            sequence.text(
-                whisperText,
-                voice,
-                whisperMessage ->
-                    whisperMessage.onFinish(
-                        onFinish ->
-                            onFinish.stopMessages(HOLD_MUSIC).bridgeCall(MAIN_BRIDGE).hangup(AI_AGENT)));
-    Consumer<CommandsSequenceCreator> hangupCaller = sequence -> sequence.hangup(INBOUND);
+    CommandsSequenceCreator noticeAndMusic =
+        CommandsSequenceCreator.create()
+            .messages(
+                messages ->
+                    messages
+                        .name(HOLD_MUSIC)
+                        .text(TRANSFER_NOTICE, voice)
+                        .play(config.holdMusicUrl()));
+    return dialTechnician(noticeAndMusic, 0, config, whisperText).build();
+  }
 
-    Consumer<CommandsSequenceCreator> noTechnicianAvailable =
-        sequence ->
-            sequence
-                .stopMessages(HOLD_MUSIC)
-                .text(
-                    NO_TECHNICIAN_TEXT,
-                    voice,
-                    apology -> apology.onFinish(hangup -> hangup.hangup(AI_AGENT).hangup(INBOUND)));
-    Consumer<CommandsSequenceCreator> dialTech3 =
-        sequence ->
-            sequence.dial(
-                Destination.phone(technicians.get(2)),
-                tech3 ->
-                    tech3
-                        .from(from)
-                        .name(TECHNICIAN_CALL_NAMES.get(2))
-                        .timeoutDurationSeconds(config.dialTimeoutSeconds())
-                        .onAnswer(whisperAndBridge)
-                        .onTimeout(noTechnicianAvailable)
-                        .onHangup(hangupCaller));
-    Consumer<CommandsSequenceCreator> dialTech2 =
-        sequence ->
-            sequence.dial(
-                Destination.phone(technicians.get(1)),
-                tech2 ->
-                    tech2
-                        .from(from)
-                        .name(TECHNICIAN_CALL_NAMES.get(1))
-                        .timeoutDurationSeconds(config.dialTimeoutSeconds())
-                        .onAnswer(whisperAndBridge)
-                        .onTimeout(dialTech3)
-                        .onHangup(hangupCaller));
+  /**
+   * Inbound leg: dial one technician. If they don't answer, decline, are busy or fail, dial the
+   * next or end.
+   */
+  private static CommandsSequenceCreator dialTechnician(
+      CommandsSequenceCreator sequence, int index, Config config, String whisperText) {
+    boolean isLast = index == TECHNICIAN_CALL_NAMES.size() - 1;
+    Consumer<CommandsSequenceCreator> nextStep =
+        next -> {
+          if (isLast) {
+            buildNoTechnicianCommands(next, config.ttsVoice());
+          } else {
+            dialTechnician(next, index + 1, config, whisperText);
+          }
+        };
+    return sequence.dial(
+        Destination.phone(config.technicianNumbers().get(index)),
+        technician ->
+            technician
+                .from(Destination.phone(config.sinchNumber()))
+                .name(TECHNICIAN_CALL_NAMES.get(index))
+                .timeoutDurationSeconds(config.dialTimeoutSeconds())
+                .onAnswer(
+                    answered -> buildWhisperCommands(answered, config.ttsVoice(), whisperText))
+                .onTimeout(nextStep)
+                .onBusy(nextStep)
+                .onReject(nextStep)
+                .onFailure(nextStep)
+                .onHangup(hangup -> hangup.hangup(INBOUND)));
+  }
 
-    return CommandsSequenceCreator.create()
-        .messages(
-            messages ->
-                messages.name(HOLD_MUSIC).text(TRANSFER_NOTICE, voice).play(config.holdMusicUrl()))
-        .dial(
-            Destination.phone(technicians.get(0)),
-            tech1 ->
-                tech1
-                    .from(from)
-                    .name(TECHNICIAN_CALL_NAMES.get(0))
-                    .timeoutDurationSeconds(config.dialTimeoutSeconds())
-                    .onAnswer(whisperAndBridge)
-                    .onTimeout(dialTech2)
-                    .onHangup(hangupCaller))
-        .build();
+  /**
+   * Technician leg: whisper the summary, then stop the music, join the customer and drop the AI.
+   */
+  private static CommandsSequenceCreator buildWhisperCommands(
+      CommandsSequenceCreator sequence, String voice, String whisperText) {
+    return sequence.text(
+        whisperText,
+        voice,
+        whisperMessage ->
+            whisperMessage.onFinish(
+                onFinish ->
+                    onFinish.stopMessages(HOLD_MUSIC).bridgeCall(MAIN_BRIDGE).hangup(AI_AGENT)));
+  }
+
+  /** Inbound leg: stop the music, tell the customer nobody is available, then hang up. */
+  private static CommandsSequenceCreator buildNoTechnicianCommands(
+      CommandsSequenceCreator sequence, String voice) {
+    return sequence
+        .stopMessages(HOLD_MUSIC)
+        .text(
+            NO_TECHNICIAN_TEXT,
+            voice,
+            apology -> apology.onFinish(hangup -> hangup.hangup(AI_AGENT).hangup(INBOUND)));
   }
 
   /** Inbound leg: apologize, then hang up the AI leg and the caller. */

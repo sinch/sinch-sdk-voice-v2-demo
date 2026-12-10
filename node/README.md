@@ -21,7 +21,8 @@ The server updates the live call with the transfer instructions.
 Customer hears a transfer notice and hold music.
 Sinch dials the first technician.
    │                            │
- answers                    no answer
+ answers                    no answer, busy
+   │                        or declined
    │                            │
    ▼                            ▼
 Technician hears a        Sinch dials the next one

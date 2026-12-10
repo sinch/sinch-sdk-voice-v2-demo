@@ -1,16 +1,16 @@
 ---
-title: Hand Off an AI Voice Agent to a Human Mid-Call with Sinch Voice API v2
+title: Warm-Transfer a Call from an AI Voice Agent to a Human with Sinch Voice API v2
 published: false
-tags: ai, voice, tutorial
+tags: ai, voice, tutorial, sinch
 ---
 
-An AI agent on the phone can be very helpful and answer a lot of questions, but some requests have to be handled by a human. When that happens, the caller shouldn't have to hang up, dial another number and explain the problem all over again.
+AI voice agents handle routine calls well, but some calls need a person. When that happens, the caller shouldn't have to hang up, dial again and repeat everything.
 
-What you want is a warm transfer: the customer stays on the line and hears hold music, and the technician who picks up has access to a summary of the customer's problem.
+What you want is a warm transfer: the customer stays on the line and hears hold music, and the technician who picks up first hears a short summary of the problem.
 
-Sinch Voice API v2 lets you set up an AI agent that answers your customers' calls, and gives you an easy way to act on a call while it's in progress, for example to transfer it to a human technician. In this post, you set up the whole transfer with a single request that configures the hold music, which technicians to dial and in what order, and what to tell the customer if nobody answers.
+Sinch Voice API v2 lets you set up an AI agent that answers your customers' calls, and lets you change a call while it's in progress, for example to transfer it to a technician. In this post, you set up the whole transfer with a single request that configures the hold music, which technicians to dial and in what order, and what to tell the customer if nobody answers.
 
-Voice API v2 is in public preview, so features, limits, documentation, and behavior can still change. I built and ran the demo in this post against real phone calls.
+Voice API v2 is in public preview, so features, limits, documentation, and behavior can still change.
 
 For a deeper look at Voice Relay, services and call behaviors, see Gunnar Grosch's [Connect AI Agents to Phone Calls with Sinch Voice API v2](https://dev.to/gunnargrosch/connect-ai-agents-to-phone-calls-with-sinch-voice-api-v2-4o1p). This post focuses on moving a live call from the AI agent to a human.
 
@@ -19,7 +19,7 @@ For a deeper look at Voice Relay, services and call behaviors, see Gunnar Grosch
 **Acme Fiber** is a fictional internet provider. A customer calls its Sinch number and an AI support agent answers. The agent can walk the customer through simple fixes, like restarting the router. The customer gets to a human in one of two ways:
 
 - **The agent transfers the call.** It calls a `transfer_to_human` tool when the customer asks for a person or when the call needs something it can't do, like a technician visit or a billing dispute.
-- **The customer presses 1.** The greeting offers it as a shortcut to a technician, and it works even if the LLM is down.
+- **The customer presses 1.** The greeting offers it as a shortcut to a technician. The LLM only writes the summary, and if that fails, the handoff continues with a fixed one.
 
 From the customer's perspective, the handoff works like this:
 
@@ -27,13 +27,13 @@ From the customer's perspective, the handoff works like this:
 2. The first technician who answers hears a short summary of the problem written by the AI, and is then connected to the customer.
 3. If nobody answers, the customer hears "Sorry, no technician is available right now. Please call us again later." and the call ends.
 
-The full code is in the [sinch-sdk-voice-v2-demo](https://github.com/sinch/sinch-sdk-voice-v2-demo) repository. The demo is available in Python, Node.js and Java, and the snippets in this post show the three versions one after the other. They use the [Sinch Python SDK](https://github.com/sinch/sinch-sdk-python), the [Sinch Node.js SDK](https://github.com/sinch/sinch-sdk-node) and the [Sinch Java SDK](https://github.com/sinch/sinch-sdk-java), which have helpers to build every Voice API v2 command. The agent uses Google's [Agent Development Kit (ADK)](https://google.github.io/adk-docs/) with Gemini, but both can be substituted with any framework and model that support tool calling.
+The full code is in the [sinch-sdk-voice-v2-demo](https://github.com/sinch/sinch-sdk-voice-v2-demo) repository. The demo is available in Python, Node.js and Java. The snippets in this post use Python with the [Sinch Python SDK](https://github.com/sinch/sinch-sdk-python), which has helpers to build every Voice API v2 command. The Node.js and Java versions are in the repository: [node](https://github.com/sinch/sinch-sdk-voice-v2-demo/tree/main/node) and [java](https://github.com/sinch/sinch-sdk-voice-v2-demo/tree/main/java). The agent uses Google's [Agent Development Kit (ADK)](https://google.github.io/adk-docs/) with Gemini, but both can be substituted with any framework and model that support tool calling.
 
 ## How it works
 
 ### One session, named call legs
 
-The whole call is one Voice API v2 session. Every participant in it is a **call leg** with a name. The legs talk to each other through a **bridge**, everyone in `main-bridge` hears everyone else.
+The whole call is one Voice API v2 session. Every participant in it is a **call leg** with a name. The legs talk to each other through a **bridge**: everyone in `main-bridge` hears everyone else.
 
 | Leg | What it is |
 | --- | --- |
@@ -43,64 +43,71 @@ The whole call is one Voice API v2 session. Every participant in it is a **call 
 
 At the start of the call, `main-bridge` holds `inbound` and `ai-agent`. After a successful handoff, it holds `inbound` and one technician.
 
+```text
+Before the handoff                     After the handoff
+
+┌────────── main-bridge ──────────┐    ┌────────── main-bridge ──────────┐
+│   inbound  ◄────►  ai-agent     │    │   inbound  ◄────►  tech-N       │
+└─────────────────────────────────┘    └─────────────────────────────────┘
+                                        ai-agent hangs up. tech-N is the
+                                        first technician who answers.
+```
+
 ### Voice Relay: your server only handles text
 
 The `ai-agent` leg is a **Voice Relay** destination. Sinch does the speech-to-text and text-to-speech, and your server exchanges JSON messages with it over a WebSocket: Sinch sends `connect` when the call starts, `text` with each transcript and `dtmf` when the caller presses a key; your server answers with `text` messages that Sinch speaks to the caller. You don't have to deal with audio streams.
 
 ### The handoff is one PATCH request
 
-Voice API v2 controls a call with SVAML commands. You send them as a sequence, and Sinch runs them in order: play a message, play music, dial a number, bridge two legs, hang up. Some commands, like `dial`, also have **event handlers** (`onAnswer`, `onTimeout`, `onHangup`). Each handler holds its own sequence of commands, which Sinch runs only if that event happens. Nest handlers inside handlers and you get a decision tree.
+Voice API v2 controls a call with SVAML commands: play a message, play music, dial a number, bridge two legs, hang up. You send them as a sequence and Sinch starts them in order. Some commands are [non-blocking](https://developers.sinch.com/docs/voice-2.0/whatsnew#svaml-v2-powerful-serverless--dynamic-call-control), for example `messages`, `dial` and `amd`: Sinch doesn't wait for them to finish before starting the next command. Others, such as `pause` and `menu`, are blocking and make Sinch wait. That's why the hold music plays *while* the technicians are dialed.
 
-For the transfer, your server sends that whole decision tree to the inbound leg in one PATCH request.
+Some commands, like `dial`, also have **event handlers**, for example `onAnswer`, `onBusy`, `onReject`, `onTimeout`, `onFailure` and `onHangup`. Each handler holds its own sequence of commands, which Sinch runs only if that event happens. Nest handlers inside handlers and you get a decision tree.
+
+For the transfer, your server sends that whole decision tree to the `inbound` leg in one PATCH request.
+
+```text
+PATCH → inbound
+├─ say "I'm connecting you with a technician." and play hold music
+└─ dial tech-1
+   ├─ onAnswer ─► whisper the summary, then:
+   │              stop hold music · bridge to main-bridge · hang up ai-agent
+   └─ onTimeout / onBusy / onReject / onFailure ─► dial tech-2
+      ├─ onAnswer ─► (same as tech-1)
+      └─ onTimeout / onBusy / onReject / onFailure ─► dial tech-3
+         ├─ onAnswer ─► (same as tech-1)
+         └─ onTimeout / onBusy / onReject / onFailure ─► say "no technician is available" · hang up
+```
 
 
 ## You'll need
 
-- One of the following runtimes:
-  - Python 3.11 or later.
-  - Node.js 22 or later.
-  - Java 17 or later and Maven 3.9 or later.
+- Python 3.11 or later.
 - A [Sinch](https://dashboard.sinch.com/) project with an access key (Dashboard → Settings → Access Keys).
 - A Voice API v2 service with a phone number assigned to it. The setup script **overwrites that service's call behavior**.
-- A [Gemini API key](https://aistudio.google.com/apikey) from Google AI Studio.
+- A [Gemini API key](https://aistudio.google.com/apikey) from Google AI Studio. The demo uses the `gemini-3.5-flash-lite` model.
 - One to three mobile phones for the technicians, plus a phone to call from that isn't one of them.
 - [ngrok](https://ngrok.com/), or any tunnel that supports WebSockets.
 
 ## Set up the project
 
-Clone the repository, go to the folder of your language and install the dependencies:
+Clone the repository, go to the `python` folder and install the dependencies:
 
 ```bash
 git clone https://github.com/sinch/sinch-sdk-voice-v2-demo.git
 cd sinch-sdk-voice-v2-demo
 ```
 
-**Python**
-
 ```bash
 cd python
 python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
+source .venv/bin/activate
+pip install -r requirements.txt
 cp .env.example .env
 ```
 
-**Node.js**
+On Windows, use `py -m venv .venv`, `.venv\Scripts\activate` and `copy .env.example .env` instead.
 
-```bash
-cd node
-npm install
-cp .env.example .env
-```
-
-**Java**
-
-```bash
-cd java
-mvn -q compile
-cp .env.example .env
-```
-
-The rest of the commands in this post run from that folder.
+The rest of the commands in this post run from that folder, with the virtual environment activated.
 
 Fill in `.env`:
 
@@ -112,7 +119,7 @@ Fill in `.env`:
 | `TECHNICIAN_NUMBERS` | Three technician mobiles in dialing order, E.164, comma-separated. Repeat a number if you have fewer. |
 | `HOLD_MUSIC_URL` | A public URL of an MP3 to play while technicians ring. |
 | `LLM_API_KEY` | Your Gemini API key. |
-| `RELAY_PUBLIC_URL` | Your server's public WebSocket URL. You set it in the next step. |
+| `RELAY_PUBLIC_URL` | Your server's public WebSocket URL. You set it below, after starting the tunnel. |
 
 Start a tunnel in a separate terminal:
 
@@ -122,19 +129,17 @@ ngrok http 8000
 
 Copy the `https://<host>` forwarding URL and set it in `.env` as a WebSocket URL:
 
-```
+```dotenv
 RELAY_PUBLIC_URL=wss://<host>/relay
 ```
 
 ## Connect the number to your agent
 
-The service's call behavior decides what happens when someone calls the number. This demo uses a STATIC call behavior, because every call starts the same way: answer the customer, put them in main-bridge, and dial the Voice Relay leg into the same bridge.
+The service's call behavior decides what happens when someone calls the number. This demo uses a STATIC call behavior (a fixed SVAML sequence stored on the service, as opposed to WEBHOOK, where Sinch asks your server for one on each call), because every call starts the same way: answer the customer, put them in `main-bridge`, and dial the Voice Relay leg into the same bridge.
 
 The SDK's SVAML helpers build the sequence:
 
 <!-- snippet: service-call-behavior -->
-**Python**
-
 ```python
 client.voice.v2.services.update(
     config.sinch_service_id,
@@ -160,78 +165,7 @@ client.voice.v2.services.update(
 )
 ```
 
-**Node.js**
-
-```typescript
-await client.voice.v2.services.update({
-  serviceId: config.sinchServiceId,
-  updateServiceRequestBody: {
-    callBehavior: Voice.v2.CallBehaviorHelper.static({
-      commands: new Voice.v2.CommandsSequenceCreator()
-        .answer()
-        .bridgeCall(MAIN_BRIDGE)
-        .dial((dial) =>
-          dial
-            .to(
-              Voice.v2.Destination.voiceRelay({
-                endpoint: config.relayPublicUrl,
-                ttsVoice: config.ttsVoice,
-                sttLanguage: config.sttLanguage,
-              }),
-            )
-            .name(AI_AGENT)
-            .onAnswer((onAnswer) => onAnswer.bridgeCall(MAIN_BRIDGE)),
-        )
-        .build(),
-      name: INBOUND,
-      // When the caller hangs up, hang up the AI leg and every technician leg.
-      onHangup: new Voice.v2.CommandsSequenceCreator()
-        .hangup({ name: AI_AGENT })
-        .hangup({ name: 'tech-1' })
-        .hangup({ name: 'tech-2' })
-        .hangup({ name: 'tech-3' })
-        .build(),
-    }),
-  },
-});
-```
-
-**Java**
-
-```java
-Consumer<CommandsSequenceCreator> answerAndDialAgent =
-    commands ->
-        commands
-            .answer()
-            .bridgeCall(MAIN_BRIDGE)
-            .dial(
-                Destination.voiceRelay(
-                    config.relayPublicUrl(), config.ttsVoice(), config.sttLanguage()),
-                dial -> dial.name(AI_AGENT).onAnswer(onAnswer -> onAnswer.bridgeCall(MAIN_BRIDGE)));
-
-// When the caller hangs up, hang up the AI leg and every technician leg.
-Consumer<CommandsSequenceCreator> hangupLegs =
-    onHangup -> {
-      onHangup.hangup(AI_AGENT);
-      TECHNICIAN_CALL_NAMES.forEach(onHangup::hangup);
-    };
-
-client
-    .voice()
-    .v2()
-    .services()
-    .update(
-        config.sinchServiceId(),
-        UpdateServiceRequest.builder()
-            .setCallBehavior(
-                CallBehaviorHelper.staticBehavior(answerAndDialAgent)
-                    .name(INBOUND)
-                    .onHangup(hangupLegs)
-                    .build())
-            .build());
-```
-
-The customer's leg is named inbound, so later we can update it by name. It also has a hangup handler so when the customer hangs up, Sinch ends every other leg, including technicians who are still ringing.
+The customer's leg is named `inbound`, so later you can update it by name. It also has a hangup handler so when the customer hangs up, Sinch ends every other leg, including technicians who are still ringing.
 
 ## Talk to the caller over Voice Relay
 
@@ -240,8 +174,6 @@ Your server exposes one WebSocket endpoint, `/relay`. When a call starts, Sinch 
 This is the core of the message loop:
 
 <!-- snippet: relay-loop -->
-**Python**
-
 ```python
 while True:
     message = RelayMessages.parse(await websocket.receive_text())
@@ -259,45 +191,7 @@ while True:
         await request_technician(websocket, session, config, client)
 ```
 
-**Node.js**
-
-```typescript
-const message = RelayMessages.parse(raw);
-const command = message.command;
-
-if (command === RelayMessages.CONNECT) {
-  session = new CallSession(String(message.callId), new SupportAgent(config));
-  send(websocket, RelayMessages.answer());
-  send(websocket, RelayMessages.text(config.greeting));
-} else if (session.handoffStarted) {
-  return;
-} else if (command === RelayMessages.TEXT && !message.isCorrection) {
-  await handleTranscript(websocket, session, config, client, String(message.text ?? ''));
-} else if (command === RelayMessages.DTMF && String(message.sequence ?? '').includes('1')) {
-  await requestTechnician(websocket, session, config, client);
-}
-```
-
-**Java**
-
-```java
-JsonNode message = RelayMessages.parse(raw);
-String command = message.get("command").asText();
-
-if (command.equals(RelayMessages.CONNECT)) {
-  session = new CallSession(message.path("callId").asText(), new SupportAgent(config));
-  send(websocket, RelayMessages.answer());
-  send(websocket, RelayMessages.text(config.greeting()));
-} else if (session.handoffStarted) {
-  return;
-} else if (command.equals(RelayMessages.TEXT) && !message.path("isCorrection").asBoolean(false)) {
-  handleTranscript(websocket, session, message.path("text").asText(""));
-} else if (command.equals(RelayMessages.DTMF) && message.path("sequence").asText("").contains("1")) {
-  requestTechnician(websocket, session);
-}
-```
-
-Each transcript goes to the agent, except corrections: Sinch can send a corrected version of a transcript it already sent, and the demo skips those so the agent doesn't answer the same sentence twice. A `dtmf` message with a 1 starts the transfer without asking the agent.
+Each transcript goes to the agent, except corrections. Sinch can send a corrected transcript of an utterance it already sent, with `isCorrection` set to `true`. The corrected text contains the earlier text plus any new speech, for example "Thank you." followed by "Thank you.\nOh, that's nice.". The demo ignores corrections so the agent doesn't answer the same utterance twice, which means it can miss what the caller added in the correction. A `dtmf` message with a 1 starts the transfer without asking the agent.
 
 ## Let the agent decide: the transfer tool
 
@@ -313,8 +207,6 @@ The agent has a single tool, `transfer_to_human`. The system prompt tells it whe
 ADK builds the tool declaration from the function's signature and descriptions. The tool doesn't transfer anything. It only records the request:
 
 <!-- snippet: transfer-tool -->
-**Python**
-
 ```python
 def transfer_to_human(reason: TransferReason, summary: str) -> str:
     """Transfer the call to a human technician.
@@ -328,49 +220,9 @@ def transfer_to_human(reason: TransferReason, summary: str) -> str:
     return "Transfer requested."
 ```
 
-**Node.js**
-
-```typescript
-const transferToHuman = new FunctionTool({
-  name: 'transfer_to_human',
-  description: 'Transfer the call to a human technician.',
-  parameters: z.object({
-    reason: z.enum(TRANSFER_REASONS).describe('Why the call is transferred.'),
-    summary: z
-      .string()
-      .describe(
-        'Two or three sentences for the technician: account number if known, the problem, and what was already tried.',
-      ),
-  }),
-  execute: ({ reason, summary }) => {
-    this.transferRequest = { reason, summary };
-    return 'Transfer requested.';
-  },
-});
-```
-
-**Java**
-
-```java
-@Schema(name = "transfer_to_human", description = "Transfer the call to a human technician.")
-public String transferToHuman(
-    @Schema(name = "reason", description = "Why the call is transferred.") TransferReason reason,
-    @Schema(
-            name = "summary",
-            description =
-                "Two or three sentences for the technician: account number if known, the"
-                    + " problem, and what was already tried.")
-        String summary) {
-  transferRequest = new TransferRequest(reason, summary);
-  return "Transfer requested.";
-}
-```
-
 The server checks whether the agent called the tool and, if it did, starts the transfer:
 
 <!-- snippet: handle-transcript -->
-**Python**
-
 ```python
 reply = await agent.reply(text)
 if agent.transfer_request is not None:
@@ -380,40 +232,14 @@ if agent.transfer_request is not None:
 await send(websocket, RelayMessages.text(reply or APOLOGY))
 ```
 
-**Node.js**
-
-```typescript
-const reply = await agent.reply(text);
-if (agent.transferRequest !== null) {
-  const request = agent.transferRequest;
-  await startHandoff(websocket, session, config, client, request.reason, request.summary);
-  return;
-}
-send(websocket, RelayMessages.text(reply || APOLOGY));
-```
-
-**Java**
-
-```java
-String reply = agent.reply(text);
-SupportAgent.TransferRequest request = agent.transferRequest();
-if (request != null) {
-  startHandoff(websocket, session, request.reason().toString(), request.summary());
-  return;
-}
-send(websocket, RelayMessages.text(reply.isEmpty() ? APOLOGY : reply));
-```
-
 The `summary` is what the technician hears, so the prompt asks for two or three sentences that can be spoken in under 15 seconds.
 
 
 ## Build the handoff
 
-This is the command sequence the server sends to the `inbound` leg. Only the first technician's `dial` is shown:
+This is the command sequence the server sends to the `inbound` leg. Only the first technician's `dial` is shown, and `next_technician` stands for the same `dial` for `tech-2`, which nests `tech-3`:
 
 <!-- snippet: handoff-commands -->
-**Python**
-
 ```python
 whisper = "Acme Fiber transfer. " + summary
 
@@ -436,76 +262,14 @@ handoff = (
             .bridge_call(MAIN_BRIDGE)
             .hangup(AI_AGENT),
         ),
-        on_timeout=...,  # The same dial for tech-2, which nests tech-3.
+        # No answer, declined, busy or unreachable: the same dial for tech-2, which nests tech-3.
+        on_timeout=next_technician,
+        on_busy=next_technician,
+        on_reject=next_technician,
+        on_failure=next_technician,
         on_hangup=CommandsSequenceCreator().hangup(INBOUND),
     )
 )
-```
-
-**Node.js**
-
-```typescript
-const whisperText = 'Acme Fiber transfer. ' + summary;
-
-const handoff = new Voice.v2.CommandsSequenceCreator()
-  .messages((messages) =>
-    messages.name(HOLD_MUSIC).text("I'm connecting you with a technician.", voice).play(config.holdMusicUrl),
-  )
-  .dial((tech1) =>
-    tech1
-      .to(Voice.v2.Destination.phone(config.technicianNumbers[0]))
-      .from(Voice.v2.Destination.phone(config.sinchNumber))
-      .name('tech-1')
-      .timeoutDurationSeconds(15)
-      .onAnswer((onAnswer) =>
-        onAnswer.text(whisperText, voice, {
-          // Stop the music, join the customer and drop the AI.
-          onFinish: (onFinish) =>
-            onFinish.stopMessages(HOLD_MUSIC).bridgeCall(MAIN_BRIDGE).hangup({ name: AI_AGENT }),
-        }),
-      )
-      .onTimeout(/* The same dial for tech-2, which nests tech-3. */)
-      .onHangup((onHangup) => onHangup.hangup({ name: INBOUND })),
-  )
-  .build();
-```
-
-**Java**
-
-```java
-String whisperText = "Acme Fiber transfer. " + summary;
-
-List<SvamlCommand> handoff =
-    CommandsSequenceCreator.create()
-        .messages(
-            messages ->
-                messages
-                    .name(HOLD_MUSIC)
-                    .text("I'm connecting you with a technician.", voice)
-                    .play(config.holdMusicUrl()))
-        .dial(
-            Destination.phone(technicians.get(0)),
-            tech1 ->
-                tech1
-                    .from(Destination.phone(config.sinchNumber()))
-                    .name("tech-1")
-                    .timeoutDurationSeconds(15)
-                    .onAnswer(
-                        onAnswer ->
-                            onAnswer.text(
-                                whisperText,
-                                voice,
-                                // Stop the music, join the customer and drop the AI.
-                                whisper ->
-                                    whisper.onFinish(
-                                        onFinish ->
-                                            onFinish
-                                                .stopMessages(HOLD_MUSIC)
-                                                .bridgeCall(MAIN_BRIDGE)
-                                                .hangup(AI_AGENT))))
-                    .onTimeout(/* The same dial for tech-2, which nests tech-3. */)
-                    .onHangup(onHangup -> onHangup.hangup(INBOUND)))
-        .build();
 ```
 
 Step by step:
@@ -513,51 +277,16 @@ Step by step:
 1. **Hold music.** The transfer announcement and the hold music go in a named group of messages (`HOLD_MUSIC`), so a later command can stop them.
 2. **Dial.** While they play, `dial` calls the first technician from your Sinch number and waits up to 15 seconds.
 3. **`onAnswer`.** If the technician answers, they hear the summary first (the "whisper"). When it finishes, the music stops, the technician is bridged with the customer and the AI leg hangs up.
-4. **`onTimeout`.** If nobody answers, the same `dial` runs for the next technician.
+4. **`onTimeout`, `onBusy`, `onReject` and `onFailure`.** If the technician doesn't answer in time, is busy, declines the call or can't be reached, the same `dial` runs for the next technician.
 5. **`onHangup`.** If the technician hangs up later, the customer's call ends too.
 
 The whisper plays only on the technician's leg. The customer keeps hearing the hold music until the bridge, and the technician knows what the call is about.
 
 ## Send the handoff
 
-The server knows the `callId` of the `ai-agent` leg from the `connect` message, but the handoff goes to the `inbound` leg. Both are in the same session, so the server looks up the session and addresses the customer's leg by its name:
-
-<!-- snippet: send-handoff -->
-**Python**
-
-```python
-session_id = client.voice.v2.calls.get(ai_agent_call_id).session_id
-client.voice.v2.calls.interact_by_call_name(session_id, INBOUND, handoff)
-```
-
-**Node.js**
-
-```typescript
-const { sessionId } = await client.voice.v2.calls.get({ callId: aiAgentCallId });
-await client.voice.v2.calls.interactByCallName({
-  sessionId,
-  callName: INBOUND,
-  callPatchRequestBody: { commands: handoff },
-});
-```
-
-**Java**
-
-```java
-String sessionId = client.voice().v2().calls().get(aiAgentCallId).getSessionId();
-client
-    .voice()
-    .v2()
-    .calls()
-    .interactByCallName(
-        sessionId, INBOUND, CallPatchRequest.builder().setCommands(handoff).build());
-```
-
-Before sending it, the server sends `interrupt` on the WebSocket to cut off anything the AI is still saying:
+When the handoff starts, the server first sends `interrupt` on the WebSocket to cut off anything the AI is still saying, and then runs the handoff:
 
 <!-- snippet: start-handoff -->
-**Python**
-
 ```python
 async def start_handoff(websocket, session, config, client, reason, summary):
     session.handoff_started = True
@@ -565,70 +294,29 @@ async def start_handoff(websocket, session, config, client, reason, summary):
     await asyncio.to_thread(handoff.run_handoff, client, config, session.call_id, reason, summary)
 ```
 
-**Node.js**
+The server knows the `callId` of the `ai-agent` leg from the `connect` message, but the handoff goes to the `inbound` leg. Both are in the same session, so the server looks up the session and addresses the customer's leg by its name with the PATCH request:
 
-```typescript
-async function startHandoff(websocket, session, config, client, reason, summary) {
-  session.handoffStarted = true;
-  send(websocket, RelayMessages.interrupt()); // Stop any AI speech.
-  await handoff.runHandoff(client, config, session.callId, reason, summary);
-}
-```
-
-**Java**
-
-```java
-void startHandoff(WsContext websocket, CallSession session, String reason, String summary)
-    throws Exception {
-  session.handoffStarted = true;
-  send(websocket, RelayMessages.interrupt()); // Stop any AI speech.
-  Handoff.runHandoff(client, config, session.callId, reason, summary);
-}
+<!-- snippet: send-handoff -->
+```python
+session_id = client.voice.v2.calls.get(ai_agent_call_id).session_id
+client.voice.v2.calls.interact_by_call_name(session_id, INBOUND, handoff)
 ```
 
 ## Try it
 
 Start the server:
 
-**Python**
+```bash
+uvicorn --factory app:create_app --port 8000
+```
+
+In another terminal, activate the virtual environment again and set the service's call behavior. Run it again whenever your ngrok URL changes:
 
 ```bash
-.venv/bin/uvicorn --factory app:create_app --port 8000
+python setup_service.py
 ```
 
-**Node.js**
-
-```bash
-npm start
-```
-
-**Java**
-
-```bash
-mvn -q compile exec:java
-```
-
-In another terminal, set the service's call behavior. Run it again whenever your ngrok URL changes:
-
-**Python**
-
-```bash
-.venv/bin/python setup_service.py
-```
-
-**Node.js**
-
-```bash
-npm run setup-service
-```
-
-**Java**
-
-```bash
-mvn -q compile exec:java -Dexec.mainClass=com.sinch.demo.SetupService
-```
-
-```
+```text
 Service <id> updated: STATIC call behavior dialing wss://<host>/relay
 ```
 
@@ -637,27 +325,50 @@ Call your Sinch number from a phone that isn't in `TECHNICIAN_NUMBERS`. Things t
 - Say your internet is down and the light on the fiber terminal is red. The agent should ask for your account number and then transfer you with `needs_technician`.
 - Ask to cancel your contract. That's `out_of_scope`.
 - Press 1. You're transferred right away.
+- Decline the call on a technician phone. Sinch dials the next technician.
 - Let the technician phones ring. You hear the "no technician" message.
+
+When the handoff works, the server terminal shows the reason and the summary, followed by a confirmation that the PATCH request was sent:
+
+```text
+12:34:56     handoff  reason=needs_technician  summary='...'
+12:34:57     PATCH handoff → sent
+```
+
+`PATCH handoff → sent` means Sinch accepted the request. Then the technician's phone rings, and when they answer they hear the summary before joining the call. If the request fails, the log shows `[!] PATCH handoff failed` instead, and the customer hears an apology and the call ends.
 
 
 ## Production considerations
 
-- **Hold music doesn't loop.** Make the file last longer than the worst case: three dial timeouts plus the whisper, about 70 seconds in this demo.
+- **Hold music doesn't loop.** Make the file last longer than the worst case, which is the time from the start of the handoff until a technician joins the call. In this demo that is:
+  - The transfer notice: a few seconds.
+  - Three dial timeouts of 15 seconds each: 45 seconds, if every technician rings until the timeout.
+  - The whisper to the last technician: up to 15 seconds.
+
+  That adds up to about 65 seconds, so use a file of at least 70 seconds.
 - **The technician list is fixed in the command.** A real contact center would pick technicians by availability or skill.
-- **Tools for real data.** The agent only has the transfer tool. More tools could be added to improve the agent context of the customer like `lookup_account` or `get_ticket_status`.
-- **Region.** The SDK client is configured to use the North America voice region. Change it if your calls live in another one.
+- **Voicemail can answer for a technician.** A technician's voicemail may pick up the call before a person does. The `amd` (answering machine detection) command tells a human from a machine, so you can check it in `onAnswer` before bridging the customer.
+- **The `/relay` WebSocket is unauthenticated.** The demo accepts any connection. Restrict who can connect before going to production.
+- **LLM calls have no timeout.** Messages are handled one at a time, so a slow LLM response delays everything behind it, including a keypress.
+- **If the AI leg drops, Voice Relay doesn't reconnect.** The customer is left alone in the bridge, and the demo only logs that the WebSocket closed.
+- **Region.** The SDK client is configured to use the North America voice region. Change it if you want your calls to live in another one.
 
 
 ## What's next
 
 - Choose technicians dynamically, for example from an on-call schedule, before building the dial chain.
-- Give the agent real tools, like an account lookup, so it solves more calls without a human.
+- Give the agent real tools, like `lookup_account` or `get_ticket_status`, so it solves more calls without a human.
 - Record and transcribe the call with Voice API v2, and store the transcript with the handoff summary in your ticketing system.
 
 
 ## Additional resources
 
 - [Connect AI Agents to Phone Calls with Sinch Voice API v2](https://dev.to/gunnargrosch/connect-ai-agents-to-phone-calls-with-sinch-voice-api-v2-4o1p)
+- [Sinch Voice API v2 documentation](https://developers.sinch.com/docs/voice-2.0/overview)
+- [Voice API v2 reference: update a call by session and name (PATCH)](https://developers.sinch.com/docs/voice-2.0/api-reference/voice/calls/patchcallbysessionandname)
+- [SVAML reference](https://developers.sinch.com/docs/voice-2.0/api-reference/svaml)
+- [Voice Relay reference](https://developers.sinch.com/docs/voice-2.0/api-reference/x-voice-relay)
+- [AI support in Voice API v2](https://developers.sinch.com/docs/voice-2.0/ai-support)
 - [Demo repository](https://github.com/sinch/sinch-sdk-voice-v2-demo)
 - [Sinch Python SDK](https://github.com/sinch/sinch-sdk-python)
 - [Sinch Node.js SDK](https://github.com/sinch/sinch-sdk-node)

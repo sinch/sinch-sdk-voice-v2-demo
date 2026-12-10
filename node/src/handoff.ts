@@ -30,54 +30,49 @@ type CommandsSequence = Voice.v2.CommandsSequenceCreator;
 export function buildHandoffCommands(config: Config, summary: string): Voice.v2.SvamlCommand[] {
   const voice = config.ttsVoice;
   const whisperText = (WHISPER_PREFIX + summary).slice(0, MAX_SAY_LENGTH);
-  const from = Voice.v2.Destination.phone(config.sinchNumber);
-  // Whisper to the technician, then stop the music, join the customer and drop the AI.
-  const whisperAndBridge = (sequence: CommandsSequence) =>
-    sequence.text(whisperText, voice, {
-      onFinish: (onFinish) =>
-        onFinish.stopMessages(HOLD_MUSIC).bridgeCall(MAIN_BRIDGE).hangup({ name: AI_AGENT }),
-    });
-  const hangupCaller = (sequence: CommandsSequence) => sequence.hangup({ name: INBOUND });
+  const noticeAndMusic = new Voice.v2.CommandsSequenceCreator().messages((messages) =>
+    messages.name(HOLD_MUSIC).text(TRANSFER_NOTICE, voice).play(config.holdMusicUrl),
+  );
+  return dialTechnician(noticeAndMusic, 0, config, whisperText).build();
+}
 
-  return new Voice.v2.CommandsSequenceCreator()
-    .messages((messages) => messages.name(HOLD_MUSIC).text(TRANSFER_NOTICE, voice).play(config.holdMusicUrl))
-    .dial((tech1) =>
-      tech1
-        .to(Voice.v2.Destination.phone(config.technicianNumbers[0]))
-        .from(from)
-        .name(TECHNICIAN_CALL_NAMES[0])
-        .timeoutDurationSeconds(config.dialTimeoutSeconds)
-        .onAnswer(whisperAndBridge)
-        .onTimeout((onTimeout) =>
-          onTimeout.dial((tech2) =>
-            tech2
-              .to(Voice.v2.Destination.phone(config.technicianNumbers[1]))
-              .from(from)
-              .name(TECHNICIAN_CALL_NAMES[1])
-              .timeoutDurationSeconds(config.dialTimeoutSeconds)
-              .onAnswer(whisperAndBridge)
-              .onTimeout((onTimeout) =>
-                onTimeout.dial((tech3) =>
-                  tech3
-                    .to(Voice.v2.Destination.phone(config.technicianNumbers[2]))
-                    .from(from)
-                    .name(TECHNICIAN_CALL_NAMES[2])
-                    .timeoutDurationSeconds(config.dialTimeoutSeconds)
-                    .onAnswer(whisperAndBridge)
-                    .onTimeout((noTechnician) =>
-                      noTechnician.stopMessages(HOLD_MUSIC).text(NO_TECHNICIAN_TEXT, voice, {
-                        onFinish: (onFinish) => onFinish.hangup({ name: AI_AGENT }).hangup({ name: INBOUND }),
-                      }),
-                    )
-                    .onHangup(hangupCaller),
-                ),
-              )
-              .onHangup(hangupCaller),
-          ),
-        )
-        .onHangup(hangupCaller),
-    )
-    .build();
+/** Inbound leg: dial one technician. If they don't answer, decline, are busy or fail, dial the next or end. */
+function dialTechnician(
+  sequence: CommandsSequence,
+  index: number,
+  config: Config,
+  whisperText: string,
+): CommandsSequence {
+  const isLast = index === TECHNICIAN_CALL_NAMES.length - 1;
+  const nextStep = (next: CommandsSequence) =>
+    isLast ? buildNoTechnicianCommands(next, config.ttsVoice) : dialTechnician(next, index + 1, config, whisperText);
+  return sequence.dial((technician) =>
+    technician
+      .to(Voice.v2.Destination.phone(config.technicianNumbers[index]))
+      .from(Voice.v2.Destination.phone(config.sinchNumber))
+      .name(TECHNICIAN_CALL_NAMES[index])
+      .timeoutDurationSeconds(config.dialTimeoutSeconds)
+      .onAnswer((answered) => buildWhisperCommands(answered, config.ttsVoice, whisperText))
+      .onTimeout(nextStep)
+      .onBusy(nextStep)
+      .onReject(nextStep)
+      .onFailure(nextStep)
+      .onHangup((hangup) => hangup.hangup({ name: INBOUND })),
+  );
+}
+
+/** Technician leg: whisper the summary, then stop the music, join the customer and drop the AI. */
+function buildWhisperCommands(sequence: CommandsSequence, voice: string, whisperText: string): CommandsSequence {
+  return sequence.text(whisperText, voice, {
+    onFinish: (onFinish) => onFinish.stopMessages(HOLD_MUSIC).bridgeCall(MAIN_BRIDGE).hangup({ name: AI_AGENT }),
+  });
+}
+
+/** Inbound leg: stop the music, tell the customer nobody is available, then hang up. */
+function buildNoTechnicianCommands(sequence: CommandsSequence, voice: string): CommandsSequence {
+  return sequence.stopMessages(HOLD_MUSIC).text(NO_TECHNICIAN_TEXT, voice, {
+    onFinish: (onFinish) => onFinish.hangup({ name: AI_AGENT }).hangup({ name: INBOUND }),
+  });
 }
 
 /** Inbound leg: apologize, then hang up the AI leg and the caller. */

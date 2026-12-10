@@ -36,58 +36,46 @@ def build_handoff_commands(config: Config, summary: str) -> CommandsSequenceCrea
     notice_and_music: CommandsSequenceCreator = (
         CommandsSequenceCreator().messages(name=HOLD_MUSIC).text(TRANSFER_NOTICE, voice).play(config.hold_music_url)
     )
-    return notice_and_music.dial(
-        Destination.phone(config.technician_numbers[0]),
+    return dial_technician(notice_and_music, 0, config, voice, whisper_text)
+
+
+def dial_technician(
+    sequence: CommandsSequenceCreator, index: int, config: Config, voice: VoiceNameEnum, whisper_text: str
+) -> CommandsSequenceCreator:
+    """Inbound leg: dial one technician. If they don't answer, decline, are busy or fail, dial the next or end."""
+    if index == len(TECHNICIAN_CALL_NAMES) - 1:
+        next_step: CommandsSequenceCreator = build_no_technician_commands(voice)
+    else:
+        next_step = dial_technician(CommandsSequenceCreator(), index + 1, config, voice, whisper_text)
+    return sequence.dial(
+        Destination.phone(config.technician_numbers[index]),
         from_=Destination.phone(config.sinch_number),
-        name=TECHNICIAN_CALL_NAMES[0],
+        name=TECHNICIAN_CALL_NAMES[index],
         timeout_duration_seconds=config.dial_timeout_seconds,
-        on_answer=CommandsSequenceCreator().text(
-            whisper_text,
-            voice,
-            # Stop the music, join the customer and drop the AI.
-            on_finish=CommandsSequenceCreator()
-            .stop_messages(HOLD_MUSIC)
-            .bridge_call(MAIN_BRIDGE)
-            .hangup(AI_AGENT),
-        ),
-        on_timeout=CommandsSequenceCreator().dial(
-            Destination.phone(config.technician_numbers[1]),
-            from_=Destination.phone(config.sinch_number),
-            name=TECHNICIAN_CALL_NAMES[1],
-            timeout_duration_seconds=config.dial_timeout_seconds,
-            on_answer=CommandsSequenceCreator().text(
-                whisper_text,
-                voice,
-                # Stop the music, join the customer and drop the AI.
-                on_finish=CommandsSequenceCreator()
-                .stop_messages(HOLD_MUSIC)
-                .bridge_call(MAIN_BRIDGE)
-                .hangup(AI_AGENT),
-            ),
-            on_timeout=CommandsSequenceCreator().dial(
-                Destination.phone(config.technician_numbers[2]),
-                from_=Destination.phone(config.sinch_number),
-                name=TECHNICIAN_CALL_NAMES[2],
-                timeout_duration_seconds=config.dial_timeout_seconds,
-                on_answer=CommandsSequenceCreator().text(
-                    whisper_text,
-                    voice,
-                    # Stop the music, join the customer and drop the AI.
-                    on_finish=CommandsSequenceCreator()
-                    .stop_messages(HOLD_MUSIC)
-                    .bridge_call(MAIN_BRIDGE)
-                    .hangup(AI_AGENT),
-                ),
-                on_timeout=CommandsSequenceCreator().stop_messages(HOLD_MUSIC).text(
-                    NO_TECHNICIAN_TEXT,
-                    voice,
-                    on_finish=CommandsSequenceCreator().hangup(AI_AGENT).hangup(INBOUND),
-                ),
-                on_hangup=CommandsSequenceCreator().hangup(INBOUND),
-            ),
-            on_hangup=CommandsSequenceCreator().hangup(INBOUND),
-        ),
+        on_answer=build_whisper_commands(voice, whisper_text),
+        on_timeout=next_step,
+        on_busy=next_step,
+        on_reject=next_step,
+        on_failure=next_step,
         on_hangup=CommandsSequenceCreator().hangup(INBOUND),
+    )
+
+
+def build_whisper_commands(voice: VoiceNameEnum, whisper_text: str) -> CommandsSequenceCreator:
+    """Technician leg: whisper the summary, then stop the music, join the customer and drop the AI."""
+    return CommandsSequenceCreator().text(
+        whisper_text,
+        voice,
+        on_finish=CommandsSequenceCreator().stop_messages(HOLD_MUSIC).bridge_call(MAIN_BRIDGE).hangup(AI_AGENT),
+    )
+
+
+def build_no_technician_commands(voice: VoiceNameEnum) -> CommandsSequenceCreator:
+    """Inbound leg: stop the music, tell the customer nobody is available, then hang up."""
+    return CommandsSequenceCreator().stop_messages(HOLD_MUSIC).text(
+        NO_TECHNICIAN_TEXT,
+        voice,
+        on_finish=CommandsSequenceCreator().hangup(AI_AGENT).hangup(INBOUND),
     )
 
 

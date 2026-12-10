@@ -1,6 +1,6 @@
 # Acme Fiber voice agent: Python
 
-A customer calls a Sinch number and an AI agent answers through Voice Relay: Sinch does speech-to-text and text-to-speech, and this server only exchanges text with the agent. When the agent decides the call needs a human, or the customer presses 1, the server sends a single `PATCH` request to the customer's leg with the whole handoff described as a tree of SVAML commands and event handlers: play a transfer notice and hold music, dial the technicians in order, and, through `onAnswer` and `onTimeout`, decide what happens next. The first technician who answers hears a summary of the problem (the "whisper") and is bridged with the customer, and the AI leg hangs up. If nobody answers, the customer is told to call again later.
+A customer calls a Sinch number and an AI agent answers through Voice Relay: Sinch does speech-to-text and text-to-speech, and this server only exchanges text with the agent. When the agent decides the call needs a human, or the customer presses 1, the server sends a single `PATCH` request to the customer's leg with the whole handoff described as a tree of SVAML commands and event handlers: play a transfer notice and hold music, dial the technicians in order, and, through `onAnswer`, `onTimeout`, `onBusy`, `onReject` and `onFailure`, decide what happens next. The first technician who answers hears a summary of the problem (the "whisper") and is bridged with the customer, and the AI leg hangs up. If a technician doesn't answer, declines the call or is busy, the next one is dialed. If nobody answers, the customer is told to call again later.
 
 ```
 Customer calls the Sinch number
@@ -21,7 +21,8 @@ The server updates the live call with the transfer instructions.
 Customer hears a transfer notice and hold music.
 Sinch dials the first technician.
    │                            │
- answers                    no answer
+ answers                    no answer, busy
+   │                        or declined
    │                            │
    ▼                            ▼
 Technician hears a        Sinch dials the next one
@@ -58,13 +59,16 @@ The use case, call flow and escalation rules are in [`docs/use-case.md`](../docs
 
 ## 1. Install
 
-All commands in this README run from the `python/` directory, with the virtual environment created there (`python/.venv`).
+All commands in this README run from the `python/` directory, with the virtual environment created there (`python/.venv`) and activated.
 
 ```bash
 cd python
 python3 -m venv .venv   # python3 --version must be 3.11 or later
-.venv/bin/pip install -r requirements.txt
+source .venv/bin/activate
+pip install -r requirements.txt
 ```
+
+On Windows, use `py -m venv .venv` and `.venv\Scripts\activate` instead.
 
 ## 2. Configure
 
@@ -104,7 +108,7 @@ The free ngrok URL changes every time ngrok restarts. When it changes, update `.
 ## 4. Start the server
 
 ```bash
-.venv/bin/uvicorn --factory app:create_app --port 8000
+uvicorn --factory app:create_app --port 8000
 ```
 
 ## 5. Update the service settings
@@ -112,7 +116,7 @@ The free ngrok URL changes every time ngrok restarts. When it changes, update `.
 This sets the service's call behavior: answer the call, bridge it and connect it to this server through Voice Relay.
 
 ```bash
-.venv/bin/python setup_service.py
+python setup_service.py
 ```
 
 Expected: `Service <id> updated: STATIC call behavior dialing wss://<host>/relay`.
@@ -121,14 +125,14 @@ Expected: `Service <id> updated: STATIC call behavior dialing wss://<host>/relay
 
 Call `SINCH_NUMBER` from your phone. Use a phone that is not in `TECHNICIAN_NUMBERS`, so that you can answer as a technician on another one.
 
-You hear the greeting. Describe a problem to talk to the agent, or press 1 to go straight to a technician. Then answer on a technician mobile to hear the whisper and talk to the customer, or don't answer any of them to hear the "no technician" message.
+You hear the greeting. Describe a problem to talk to the agent, or press 1 to go straight to a technician. Then answer on a technician mobile to hear the whisper and talk to the customer, or decline the call to see Sinch dial the next technician, or don't answer any of them to hear the "no technician" message.
 
 ### If you can't call the number directly
 
 If `SINCH_NUMBER` is in another country or your phone can't reach it, let Sinch call you instead. Add `TEST_FROM_NUMBER` (another Sinch number in the project) and `TEST_PHONE_NUMBER` (your phone) to `.env`, then run:
 
 ```bash
-.venv/bin/python call_sinch_phone_number.py
+python call_sinch_phone_number.py
 ```
 
 Your phone rings from `TEST_FROM_NUMBER`. When you answer, Sinch calls `SINCH_NUMBER` and connects both calls, so you talk to the demo as if you had dialed it. Each call is limited to 60 seconds.
