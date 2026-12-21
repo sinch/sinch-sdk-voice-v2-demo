@@ -127,6 +127,8 @@ Call `SINCH_NUMBER` from your phone. Use a phone that is not in `TECHNICIAN_NUMB
 
 You hear the greeting. Describe a problem to talk to the agent, or press 1 to go straight to a technician. Then answer on a technician mobile to hear the whisper and talk to the customer, or decline the call to see Sinch dial the next technician, or don't answer any of them to hear the "no technician" message.
 
+Each handoff is appended to `handoffs.jsonl` in the `python/` directory.
+
 ### If you can't call the number directly
 
 If `SINCH_NUMBER` is in another country or your phone can't reach it, let Sinch call you instead. Add `TEST_FROM_NUMBER` (another Sinch number in the project) and `TEST_PHONE_NUMBER` (your phone) to `.env`, then run:

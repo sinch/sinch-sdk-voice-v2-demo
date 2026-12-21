@@ -12,14 +12,14 @@ Sinch Voice API v2 lets you set up an AI agent that answers your customers' call
 
 Voice API v2 is in public preview, so features, limits, documentation, and behavior can still change.
 
-For a deeper look at Voice Relay, services and call behaviors, see Gunnar Grosch's [Connect AI Agents to Phone Calls with Sinch Voice API v2](https://dev.to/gunnargrosch/connect-ai-agents-to-phone-calls-with-sinch-voice-api-v2-4o1p). This post focuses on moving a live call from the AI agent to a human.
+For a deeper look at Voice Relay, services and call behaviors, see Gunnar Grosch's [Connect AI Agents to Phone Calls with Sinch Voice API v2](https://sinch.com/blog/ai-agent-phone-calls-voice-api-relay/). This post focuses on moving a live call from the AI agent to a human.
 
 ## What you'll build
 
 **Acme Fiber** is a fictional internet provider. A customer calls its Sinch number and an AI support agent answers. The agent can walk the customer through simple fixes, like restarting the router. The customer gets to a human in one of two ways:
 
 - **The agent transfers the call.** It calls a `transfer_to_human` tool when the customer asks for a person or when the call needs something it can't do, like a technician visit or a billing dispute.
-- **The customer presses 1.** The greeting offers it as a shortcut to a technician. The LLM only writes the summary, and if that fails, the handoff continues with a fixed one.
+- **The customer presses 1.** The greeting offers it as a shortcut to a technician. The agent isn't asked to decide anything, because the handoff starts anyway. The LLM only writes the summary that the technician hears, and if there was no conversation yet or the LLM fails, the handoff continues with a fixed summary.
 
 From the customer's perspective, the handoff works like this:
 
@@ -27,7 +27,7 @@ From the customer's perspective, the handoff works like this:
 2. The first technician who answers hears a short summary of the problem written by the AI, and is then connected to the customer.
 3. If nobody answers, the customer hears "Sorry, no technician is available right now. Please call us again later." and the call ends.
 
-The full code is in the [sinch-sdk-voice-v2-demo](https://github.com/sinch/sinch-sdk-voice-v2-demo) repository. The demo is available in Python, Node.js and Java. The snippets in this post use Python with the [Sinch Python SDK](https://github.com/sinch/sinch-sdk-python), which has helpers to build every Voice API v2 command. The Node.js and Java versions are in the repository: [node](https://github.com/sinch/sinch-sdk-voice-v2-demo/tree/main/node) and [java](https://github.com/sinch/sinch-sdk-voice-v2-demo/tree/main/java). The agent uses Google's [Agent Development Kit (ADK)](https://google.github.io/adk-docs/) with Gemini, but both can be substituted with any framework and model that support tool calling.
+The full code is in the [sinch-sdk-voice-v2-demo](https://github.com/sinch/sinch-sdk-voice-v2-demo) repository. The demo is available in Python, Node.js and Java. The snippets in this post use Python with the [Sinch Python SDK](https://github.com/sinch/sinch-sdk-python), which has helpers to build every Voice API v2 command. They are shortened versions of the repository code: logging, error handling and constants are left out, and the three technicians' `dial` commands are written as one chain, while the repository builds them with a recursive function. The Node.js and Java versions are in the repository: [node](https://github.com/sinch/sinch-sdk-voice-v2-demo/tree/main/node) and [java](https://github.com/sinch/sinch-sdk-voice-v2-demo/tree/main/java). The agent uses Google's [Agent Development Kit (ADK)](https://google.github.io/adk-docs/) with Gemini, but both can be substituted with any framework and model that support tool calling.
 
 ## How it works
 
@@ -81,7 +81,7 @@ PATCH → inbound
 
 ## You'll need
 
-- Python 3.11 or later.
+- Python 3.11 or later. Google ADK requires it, so if you use another agent framework your version may differ.
 - A [Sinch](https://dashboard.sinch.com/) project with an access key (Dashboard → Settings → Access Keys).
 - A Voice API v2 service with a phone number assigned to it. The setup script **overwrites that service's call behavior**.
 - A [Gemini API key](https://aistudio.google.com/apikey) from Google AI Studio. The demo uses the `gemini-3.5-flash-lite` model.
@@ -117,7 +117,7 @@ Fill in `.env`:
 | `SINCH_SERVICE_ID` | The service that answers the number. |
 | `SINCH_NUMBER` | The number assigned to that service. |
 | `TECHNICIAN_NUMBERS` | Three technician mobiles in dialing order, E.164, comma-separated. Repeat a number if you have fewer. |
-| `HOLD_MUSIC_URL` | A public URL of an MP3 to play while technicians ring. |
+| `HOLD_MUSIC_URL` | A public URL of an MP3 to play while technicians ring. It does not loop, so make it last at least 70 seconds (see [Production considerations](#production-considerations)). The sample in `.env.example` lasts only 12 seconds. |
 | `LLM_API_KEY` | Your Gemini API key. |
 | `RELAY_PUBLIC_URL` | Your server's public WebSocket URL. You set it below, after starting the tunnel. |
 
@@ -139,7 +139,6 @@ The service's call behavior decides what happens when someone calls the number. 
 
 The SDK's SVAML helpers build the sequence:
 
-<!-- snippet: service-call-behavior -->
 ```python
 client.voice.v2.services.update(
     config.sinch_service_id,
@@ -173,7 +172,6 @@ Your server exposes one WebSocket endpoint, `/relay`. When a call starts, Sinch 
 
 This is the core of the message loop:
 
-<!-- snippet: relay-loop -->
 ```python
 while True:
     message = RelayMessages.parse(await websocket.receive_text())
@@ -191,7 +189,7 @@ while True:
         await request_technician(websocket, session, config, client)
 ```
 
-Each transcript goes to the agent, except corrections. Sinch can send a corrected transcript of an utterance it already sent, with `isCorrection` set to `true`. The corrected text contains the earlier text plus any new speech, for example "Thank you." followed by "Thank you.\nOh, that's nice.". The demo ignores corrections so the agent doesn't answer the same utterance twice, which means it can miss what the caller added in the correction. A `dtmf` message with a 1 starts the transfer without asking the agent.
+Each transcript goes to the agent, except corrections. Sinch can send a corrected transcript of an utterance it already sent, with `isCorrection` set to `true`, and the demo ignores those so the agent doesn't answer the same utterance twice. A `dtmf` message with a 1 starts the transfer without asking the agent.
 
 ## Let the agent decide: the transfer tool
 
@@ -206,7 +204,6 @@ The agent has a single tool, `transfer_to_human`. The system prompt tells it whe
 
 ADK builds the tool declaration from the function's signature and descriptions. The tool doesn't transfer anything. It only records the request:
 
-<!-- snippet: transfer-tool -->
 ```python
 def transfer_to_human(reason: TransferReason, summary: str) -> str:
     """Transfer the call to a human technician.
@@ -222,7 +219,6 @@ def transfer_to_human(reason: TransferReason, summary: str) -> str:
 
 The server checks whether the agent called the tool and, if it did, starts the transfer:
 
-<!-- snippet: handle-transcript -->
 ```python
 reply = await agent.reply(text)
 if agent.transfer_request is not None:
@@ -239,7 +235,6 @@ The `summary` is what the technician hears, so the prompt asks for two or three 
 
 This is the command sequence the server sends to the `inbound` leg. Only the first technician's `dial` is shown, and `next_technician` stands for the same `dial` for `tech-2`, which nests `tech-3`:
 
-<!-- snippet: handoff-commands -->
 ```python
 whisper = "Acme Fiber transfer. " + summary
 
@@ -284,9 +279,8 @@ The whisper plays only on the technician's leg. The customer keeps hearing the h
 
 ## Send the handoff
 
-When the handoff starts, the server first sends `interrupt` on the WebSocket to cut off anything the AI is still saying, and then runs the handoff:
+When the handoff starts, the server first sends an interrupt command on the WebSocket. This stops any text-to-speech batch that is still playing. Then it runs the handoff:
 
-<!-- snippet: start-handoff -->
 ```python
 async def start_handoff(websocket, session, config, client, reason, summary):
     session.handoff_started = True
@@ -296,7 +290,6 @@ async def start_handoff(websocket, session, config, client, reason, summary):
 
 The server knows the `callId` of the `ai-agent` leg from the `connect` message, but the handoff goes to the `inbound` leg. Both are in the same session, so the server looks up the session and addresses the customer's leg by its name with the PATCH request:
 
-<!-- snippet: send-handoff -->
 ```python
 session_id = client.voice.v2.calls.get(ai_agent_call_id).session_id
 client.voice.v2.calls.interact_by_call_name(session_id, INBOUND, handoff)
@@ -337,6 +330,8 @@ When the handoff works, the server terminal shows the reason and the summary, fo
 
 `PATCH handoff → sent` means Sinch accepted the request. Then the technician's phone rings, and when they answer they hear the summary before joining the call. If the request fails, the log shows `[!] PATCH handoff failed` instead, and the customer hears an apology and the call ends.
 
+The demo also appends each handoff to `handoffs.jsonl` in the project directory, with the time, the `callId`, the reason and the summary. The summaries can contain account numbers and problem descriptions, so the file is in `.gitignore`. In production, treat it as customer data: store it somewhere with access control, or remove the log.
+
 
 ## Production considerations
 
@@ -347,8 +342,9 @@ When the handoff works, the server terminal shows the reason and the summary, fo
 
   That adds up to about 65 seconds, so use a file of at least 70 seconds.
 - **The technician list is fixed in the command.** A real contact center would pick technicians by availability or skill.
-- **Voicemail can answer for a technician.** A technician's voicemail may pick up the call before a person does. The `amd` (answering machine detection) command tells a human from a machine, so you can check it in `onAnswer` before bridging the customer.
-- **The `/relay` WebSocket is unauthenticated.** The demo accepts any connection. Restrict who can connect before going to production.
+- **Voicemail can answer for a technician.** A technician's voicemail may pick up the call before a person does. The [`amd`](https://developers.sinch.com/docs/voice-2.0/api-reference/svaml) (answering machine detection) command can tell a human from a machine, but it doesn't pause the sequence: the next command runs right away while detection runs in the background. Put the `bridgeCall` in the `onHuman` handler of the `amd` command, so the customer is bridged only when a person answers.
+- **Corrected transcripts are ignored.** The corrected text contains the earlier text plus any new speech, for example "Thank you." followed by "Thank you.\nOh, that's nice.". Ignoring it avoids answering the same utterance twice, but the agent never sees what the caller added. To handle it, keep the last text the agent answered and, when a correction starts with that text, send the agent only the new part.
+- **The `/relay` WebSocket is unauthenticated.** The demo accepts any connection. Restrict who can connect before going to production. One way is to put a shared secret in the `callHeaders` of the Voice Relay destination. Sinch sends them in the `connect` message, so the server can check the secret there and close the connection if it doesn't match.
 - **LLM calls have no timeout.** Messages are handled one at a time, so a slow LLM response delays everything behind it, including a keypress.
 - **If the AI leg drops, Voice Relay doesn't reconnect.** The customer is left alone in the bridge, and the demo only logs that the WebSocket closed.
 - **Region.** The SDK client is configured to use the North America voice region. Change it if you want your calls to live in another one.
@@ -363,7 +359,7 @@ When the handoff works, the server terminal shows the reason and the summary, fo
 
 ## Additional resources
 
-- [Connect AI Agents to Phone Calls with Sinch Voice API v2](https://dev.to/gunnargrosch/connect-ai-agents-to-phone-calls-with-sinch-voice-api-v2-4o1p)
+- [Connect AI Agents to Phone Calls with Sinch Voice API v2](https://sinch.com/blog/ai-agent-phone-calls-voice-api-relay/)
 - [Sinch Voice API v2 documentation](https://developers.sinch.com/docs/voice-2.0/overview)
 - [Voice API v2 reference: update a call by session and name (PATCH)](https://developers.sinch.com/docs/voice-2.0/api-reference/voice/calls/patchcallbysessionandname)
 - [SVAML reference](https://developers.sinch.com/docs/voice-2.0/api-reference/svaml)

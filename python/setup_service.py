@@ -38,7 +38,7 @@ def main() -> int:
     )
     print(
         f"Service {config.sinch_service_id} updated: "
-        f"STATIC call behavior dialing {config.relay_public_url}, "
+        f"STATIC call behavior dialing {config.relay_public_url}"
     )
     return 0
 
