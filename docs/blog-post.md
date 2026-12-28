@@ -1,5 +1,5 @@
 ---
-title: Warm-Transfer a Call from an AI Voice Agent to a Human with Sinch Voice API v2
+title: Warm transfer an AI voice agent call to a human with Sinch Voice API v2
 published: false
 tags: ai, voice, tutorial, sinch
 ---
