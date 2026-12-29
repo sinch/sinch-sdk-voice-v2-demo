@@ -54,7 +54,7 @@ The scripts run the TypeScript sources directly with [`tsx`](https://tsx.is/), s
 - Node.js 22 or later.
 - A Sinch project with an access key (Dashboard → Settings → Access Keys).
 - A Voice API v2 service with a phone number assigned to it. `npm run setup-service` **overwrites that service's call behavior**.
-- The Sinch client uses the **North America** voice region (`VOICE_V2_HOSTNAME` in `src/config.ts`). If your calls live in another region, change the hostname (for example `https://eu1.voice.api.sinch.com`).
+- The voice region where your calls run. You set it as `SINCH_VOICE_REGION` in `.env` (step 2).
 - A Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey).
 - One to three technician mobiles.
 - [ngrok](https://ngrok.com/) (or any tunnel that supports WebSockets).
@@ -74,13 +74,14 @@ npm install
 cp .env.example .env
 ```
 
-Fill in the Sinch credentials, `SINCH_SERVICE_ID`, `SINCH_NUMBER`, `TECHNICIAN_NUMBERS`, `HOLD_MUSIC_URL` and `LLM_API_KEY`. Leave `RELAY_PUBLIC_URL` for the next step.
+Fill in the Sinch credentials, `SINCH_SERVICE_ID`, `SINCH_NUMBER`, `SINCH_VOICE_REGION`, `TECHNICIAN_NUMBERS`, `HOLD_MUSIC_URL` and `LLM_API_KEY`. Leave `RELAY_PUBLIC_URL` for the next step.
 
 | Variable | Purpose |
 | --- | --- |
 | `SINCH_PROJECT_ID`, `SINCH_KEY_ID`, `SINCH_KEY_SECRET` | SDK credentials |
 | `SINCH_SERVICE_ID` | Service that answers the number |
 | `SINCH_NUMBER` | Number assigned to `SINCH_SERVICE_ID`; caller ID shown to technicians |
+| `SINCH_VOICE_REGION` | Voice region where your calls run: `NORTH_AMERICA`, `SOUTH_AMERICA`, `EUROPE`, `ASIA_PACIFIC`, `AUSTRALIA` or `GLOBAL`. `GLOBAL` sends each request to the closest region, it does not reach calls in every region. |
 | `TECHNICIAN_NUMBERS` | Exactly three technician mobiles in dialing order, E.164, comma-separated. They are dialed as `tech-1`, `tech-2`, `tech-3`. Repeat a number if you have fewer. |
 | `RELAY_PUBLIC_URL` | Public `wss://…/relay` URL of this server |
 | `HOLD_MUSIC_URL` | Public URL of the hold music (e.g. an MP3). It does not loop, so make it last about 70 s (3 × `DIAL_TIMEOUT_SECONDS` plus the whisper). The sample in `.env.example` lasts only 12 s. |

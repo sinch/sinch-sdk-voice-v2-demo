@@ -9,6 +9,7 @@ const REQUIRED = [
   'SINCH_KEY_SECRET',
   'SINCH_SERVICE_ID',
   'SINCH_NUMBER',
+  'SINCH_VOICE_REGION',
   'TECHNICIAN_NUMBERS',
   'RELAY_PUBLIC_URL',
   'HOLD_MUSIC_URL',
@@ -22,8 +23,15 @@ const GREETING = 'Welcome to Acme Fiber support. Please describe your problem, o
 const PORT = 8000;
 const DIAL_TIMEOUT_SECONDS = 15;
 const LLM_MODEL = 'gemini-3.5-flash-lite';
-// Voice API v2 North America region.
-const VOICE_V2_HOSTNAME = 'https://us1.voice.api.sinch.com';
+// Voice API v2 hostname of each value of SINCH_VOICE_REGION.
+const VOICE_V2_HOSTNAMES: Record<string, string> = {
+  GLOBAL: 'https://voice.api.sinch.com',
+  NORTH_AMERICA: 'https://us1.voice.api.sinch.com',
+  SOUTH_AMERICA: 'https://br1.voice.api.sinch.com',
+  EUROPE: 'https://eu1.voice.api.sinch.com',
+  ASIA_PACIFIC: 'https://sg1.voice.api.sinch.com',
+  AUSTRALIA: 'https://au1.voice.api.sinch.com',
+};
 
 // Only needed by call-sinch-phone-number.ts.
 const OPTIONAL = ['TEST_FROM_NUMBER', 'TEST_PHONE_NUMBER'] as const;
@@ -39,6 +47,7 @@ export interface Config {
   sinchKeySecret: string;
   sinchServiceId: string;
   sinchNumber: string;
+  voiceV2Hostname: string;
   technicianNumbers: string[];
   dialTimeoutSeconds: number;
   relayPublicUrl: string;
@@ -69,6 +78,10 @@ export function loadConfig(): Config {
   if (missing.length > 0) {
     throw new Error('Missing environment variables: ' + missing.join(', '));
   }
+  const voiceV2Hostname = VOICE_V2_HOSTNAMES[values.SINCH_VOICE_REGION.toUpperCase()];
+  if (!voiceV2Hostname) {
+    throw new Error('SINCH_VOICE_REGION must be one of: ' + Object.keys(VOICE_V2_HOSTNAMES).join(', '));
+  }
   if (!values.RELAY_PUBLIC_URL.startsWith('wss://') && !values.RELAY_PUBLIC_URL.startsWith('ws://')) {
     throw new Error('RELAY_PUBLIC_URL must start with wss:// or ws://');
   }
@@ -89,6 +102,7 @@ export function loadConfig(): Config {
     sinchKeySecret: values.SINCH_KEY_SECRET,
     sinchServiceId: values.SINCH_SERVICE_ID,
     sinchNumber: values.SINCH_NUMBER,
+    voiceV2Hostname,
     technicianNumbers,
     dialTimeoutSeconds: DIAL_TIMEOUT_SECONDS,
     relayPublicUrl: values.RELAY_PUBLIC_URL,
@@ -109,6 +123,6 @@ export function createSinchClient(config: Config): SinchClient {
     projectId: config.sinchProjectId,
     keyId: config.sinchKeyId,
     keySecret: config.sinchKeySecret,
-    voiceV2Hostname: VOICE_V2_HOSTNAME,
+    voiceV2Hostname: config.voiceV2Hostname,
   });
 }

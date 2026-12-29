@@ -8,7 +8,9 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.TreeSet;
 
 /** Loads and validates environment variables, and creates the Sinch client. */
 public record Config(
@@ -17,6 +19,7 @@ public record Config(
     String sinchKeySecret,
     String sinchServiceId,
     String sinchNumber,
+    VoiceRegion voiceRegion,
     List<String> technicianNumbers,
     int dialTimeoutSeconds,
     String relayPublicUrl,
@@ -37,6 +40,7 @@ public record Config(
           "SINCH_KEY_SECRET",
           "SINCH_SERVICE_ID",
           "SINCH_NUMBER",
+          "SINCH_VOICE_REGION",
           "TECHNICIAN_NUMBERS",
           "RELAY_PUBLIC_URL",
           "HOLD_MUSIC_URL",
@@ -51,6 +55,16 @@ public record Config(
   private static final int PORT = 8000;
   private static final int DIAL_TIMEOUT_SECONDS = 15;
   private static final String LLM_MODEL = "gemini-3.5-flash-lite";
+
+  // Accepted values of SINCH_VOICE_REGION.
+  private static final Map<String, VoiceRegion> VOICE_REGIONS =
+      Map.of(
+          "GLOBAL", VoiceRegion.GLOBAL,
+          "NORTH_AMERICA", VoiceRegion.NORTH_AMERICA,
+          "SOUTH_AMERICA", VoiceRegion.SOUTH_AMERICA,
+          "EUROPE", VoiceRegion.EUROPE,
+          "ASIA_PACIFIC", VoiceRegion.ASIA_PACIFIC,
+          "AUSTRALIA", VoiceRegion.AUSTRALIA);
 
   // Only needed by CallSinchPhoneNumber.
   private static final List<String> OPTIONAL = List.of("TEST_FROM_NUMBER", "TEST_PHONE_NUMBER");
@@ -75,6 +89,13 @@ public record Config(
     if (!missing.isEmpty()) {
       throw new IllegalStateException(
           "Missing environment variables: " + String.join(", ", missing));
+    }
+    VoiceRegion voiceRegion =
+        VOICE_REGIONS.get(values.get("SINCH_VOICE_REGION").toUpperCase(Locale.ROOT));
+    if (voiceRegion == null) {
+      throw new IllegalStateException(
+          "SINCH_VOICE_REGION must be one of: "
+              + String.join(", ", new TreeSet<>(VOICE_REGIONS.keySet())));
     }
     String relayPublicUrl = values.get("RELAY_PUBLIC_URL");
     if (!relayPublicUrl.startsWith("wss://") && !relayPublicUrl.startsWith("ws://")) {
@@ -101,6 +122,7 @@ public record Config(
         values.get("SINCH_KEY_SECRET"),
         values.get("SINCH_SERVICE_ID"),
         values.get("SINCH_NUMBER"),
+        voiceRegion,
         technicianNumbers,
         DIAL_TIMEOUT_SECONDS,
         relayPublicUrl,
@@ -121,7 +143,7 @@ public record Config(
             .setProjectId(sinchProjectId)
             .setKeyId(sinchKeyId)
             .setKeySecret(sinchKeySecret)
-            .setVoiceV2Region(VoiceRegion.NORTH_AMERICA)
+            .setVoiceV2Region(voiceRegion)
             .build());
   }
 }
