@@ -116,6 +116,7 @@ Fill in `.env`:
 | `SINCH_PROJECT_ID`, `SINCH_KEY_ID`, `SINCH_KEY_SECRET` | SDK credentials. |
 | `SINCH_SERVICE_ID` | The service that answers the number. |
 | `SINCH_NUMBER` | The number assigned to that service. |
+| `SINCH_VOICE_REGION` | Voice region where your calls run: `NORTH_AMERICA`, `SOUTH_AMERICA`, `EUROPE`, `ASIA_PACIFIC`, `AUSTRALIA` or `GLOBAL`. `GLOBAL` sends each request to the closest region, it does not reach calls in every region. With the wrong region, the handoff fails with `Call ... not found`. |
 | `TECHNICIAN_NUMBERS` | Three technician mobiles in dialing order, E.164, comma-separated. Repeat a number if you have fewer. |
 | `HOLD_MUSIC_URL` | A public URL of an MP3 to play while technicians ring. It does not loop, so make it last at least 70 seconds (see [Production considerations](#production-considerations)). The sample in `.env.example` lasts only 12 seconds. |
 | `LLM_API_KEY` | Your Gemini API key. |
@@ -347,7 +348,7 @@ The demo also appends each handoff to `handoffs.jsonl` in the project directory,
 - **The `/relay` WebSocket is unauthenticated.** The demo accepts any connection. Restrict who can connect before going to production. One way is to put a shared secret in the `callHeaders` of the Voice Relay destination. Sinch sends them in the `connect` message, so the server can check the secret there and close the connection if it doesn't match.
 - **LLM calls have no timeout.** Messages are handled one at a time, so a slow LLM response delays everything behind it, including a keypress.
 - **If the AI leg drops, Voice Relay doesn't reconnect.** The customer is left alone in the bridge, and the demo only logs that the WebSocket closed.
-- **Region.** The SDK client is configured to use the North America voice region. Change it if you want your calls to live in another one.
+- **Region.** The SDK client uses the voice region in `SINCH_VOICE_REGION`. Set it to the region where your calls run.
 
 
 ## What's next

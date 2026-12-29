@@ -12,6 +12,7 @@ REQUIRED: list[str] = [
     "SINCH_KEY_SECRET",
     "SINCH_SERVICE_ID",
     "SINCH_NUMBER",
+    "SINCH_VOICE_REGION",
     "TECHNICIAN_NUMBERS",
     "RELAY_PUBLIC_URL",
     "HOLD_MUSIC_URL",
@@ -40,6 +41,7 @@ class Config:
         self.sinch_key_secret: str = values["SINCH_KEY_SECRET"]
         self.sinch_service_id: str = values["SINCH_SERVICE_ID"]
         self.sinch_number: str = values["SINCH_NUMBER"]
+        self.voice_region: VoiceRegionEnum = VoiceRegionEnum[values["SINCH_VOICE_REGION"]]
         self.technician_numbers: list[str] = [
             number.strip() for number in values["TECHNICIAN_NUMBERS"].split(",") if number.strip()
         ]
@@ -69,6 +71,9 @@ def load_config() -> Config:
         values[name] = os.environ.get(name, "").strip()
     if missing:
         raise ValueError("Missing environment variables: " + ", ".join(missing))
+    values["SINCH_VOICE_REGION"] = values["SINCH_VOICE_REGION"].upper()
+    if values["SINCH_VOICE_REGION"] not in VoiceRegionEnum.__members__:
+        raise ValueError("SINCH_VOICE_REGION must be one of: " + ", ".join(VoiceRegionEnum.__members__))
     if not values["RELAY_PUBLIC_URL"].startswith(("wss://", "ws://")):
         raise ValueError("RELAY_PUBLIC_URL must start with wss:// or ws://")
     if not values["HOLD_MUSIC_URL"].startswith(("https://", "http://")):
@@ -86,5 +91,5 @@ def create_sinch_client(config: Config) -> SinchClient:
         project_id=config.sinch_project_id,
         key_id=config.sinch_key_id,
         key_secret=config.sinch_key_secret,
-        voice_region=VoiceRegionEnum.NORTH_AMERICA,
+        voice_region=config.voice_region,
     )

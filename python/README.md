@@ -52,7 +52,7 @@ The use case, call flow and escalation rules are in [`docs/use-case.md`](../docs
 - Python 3.11 or later (required by Google ADK).
 - A Sinch project with an access key (Dashboard → Settings → Access Keys).
 - A Voice API v2 service with a phone number assigned to it. `setup_service.py` **overwrites that service's call behavior**.
-- The Sinch client uses the **North America** voice region (`create_sinch_client` in `config.py`). If your calls live in another region, change `voice_region`.
+- The voice region where your calls run. You set it as `SINCH_VOICE_REGION` in `.env` (step 2).
 - A Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey).
 - One to three technician mobiles.
 - [ngrok](https://ngrok.com/) (or any tunnel that supports WebSockets).
@@ -76,13 +76,14 @@ On Windows, use `py -m venv .venv` and `.venv\Scripts\activate` instead.
 cp .env.example .env
 ```
 
-Fill in the Sinch credentials, `SINCH_SERVICE_ID`, `SINCH_NUMBER`, `TECHNICIAN_NUMBERS`, `HOLD_MUSIC_URL` and `LLM_API_KEY`. Leave `RELAY_PUBLIC_URL` for the next step.
+Fill in the Sinch credentials, `SINCH_SERVICE_ID`, `SINCH_NUMBER`, `SINCH_VOICE_REGION`, `TECHNICIAN_NUMBERS`, `HOLD_MUSIC_URL` and `LLM_API_KEY`. Leave `RELAY_PUBLIC_URL` for the next step.
 
 | Variable | Purpose |
 | --- | --- |
 | `SINCH_PROJECT_ID`, `SINCH_KEY_ID`, `SINCH_KEY_SECRET` | SDK credentials |
 | `SINCH_SERVICE_ID` | Service that answers the number |
 | `SINCH_NUMBER` | Number assigned to `SINCH_SERVICE_ID`; caller ID shown to technicians |
+| `SINCH_VOICE_REGION` | Voice region where your calls run: `NORTH_AMERICA`, `SOUTH_AMERICA`, `EUROPE`, `ASIA_PACIFIC`, `AUSTRALIA` or `GLOBAL`. `GLOBAL` sends each request to the closest region, it does not reach calls in every region. |
 | `TECHNICIAN_NUMBERS` | Exactly three technician mobiles in dialing order, E.164, comma-separated. They are dialed as `tech-1`, `tech-2`, `tech-3`. Repeat a number if you have fewer. |
 | `RELAY_PUBLIC_URL` | Public `wss://…/relay` URL of this server |
 | `HOLD_MUSIC_URL` | Public URL of the hold music (e.g. an MP3). It does not loop, so make it last about 70 s (3 × `DIAL_TIMEOUT_SECONDS` plus the whisper). The sample in `.env.example` lasts only 12 s. |
