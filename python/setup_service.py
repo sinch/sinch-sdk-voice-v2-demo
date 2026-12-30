@@ -3,7 +3,7 @@
 import sys
 
 from config import Config, create_sinch_client, load_config
-from handoff import AI_AGENT, INBOUND, MAIN_BRIDGE, TECHNICIAN_CALL_NAMES
+from handoff import AI_AGENT, FAILURE_CALL_NAMES, INBOUND, MAIN_BRIDGE, TECHNICIAN_CALL_NAMES
 from sinch import SinchClient
 from sinch.domains.voice.helpers.v2.destinations import Destination
 from sinch.domains.voice.helpers.v2.services import CallBehavior
@@ -13,6 +13,11 @@ from sinch.domains.voice.helpers.v2.svaml import CommandsSequenceCreator
 def main() -> int:
     config: Config = load_config()
     client: SinchClient = create_sinch_client(config)
+
+    # When the caller hangs up, hang up the AI leg and every technician leg.
+    hangup_legs: CommandsSequenceCreator = CommandsSequenceCreator().hangup(AI_AGENT)
+    for call_name in TECHNICIAN_CALL_NAMES + FAILURE_CALL_NAMES:
+        hangup_legs = hangup_legs.hangup(call_name)
 
     client.voice.v2.services.update(
         config.sinch_service_id,
@@ -28,12 +33,7 @@ def main() -> int:
                 on_answer=CommandsSequenceCreator().bridge_call(MAIN_BRIDGE),
             ),
             name=INBOUND,
-            # When the caller hangs up, hang up the AI leg and every technician leg.
-            on_hangup=CommandsSequenceCreator()
-            .hangup(AI_AGENT)
-            .hangup(TECHNICIAN_CALL_NAMES[0])
-            .hangup(TECHNICIAN_CALL_NAMES[1])
-            .hangup(TECHNICIAN_CALL_NAMES[2]),
+            on_hangup=hangup_legs,
         ),
     )
     print(

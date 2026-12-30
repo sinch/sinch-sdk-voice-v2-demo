@@ -82,7 +82,7 @@ Fill in the Sinch credentials, `SINCH_SERVICE_ID`, `SINCH_NUMBER`, `SINCH_VOICE_
 | `SINCH_SERVICE_ID` | Service that answers the number |
 | `SINCH_NUMBER` | Number assigned to `SINCH_SERVICE_ID`; caller ID shown to technicians |
 | `SINCH_VOICE_REGION` | Voice region where your calls run: `NORTH_AMERICA`, `SOUTH_AMERICA`, `EUROPE`, `ASIA_PACIFIC`, `AUSTRALIA` or `GLOBAL`. `GLOBAL` sends each request to the closest region, it does not reach calls in every region. |
-| `TECHNICIAN_NUMBERS` | Exactly three technician mobiles in dialing order, E.164, comma-separated. They are dialed as `tech-1`, `tech-2`, `tech-3`. Repeat a number if you have fewer. |
+| `TECHNICIAN_NUMBERS` | Exactly three technician mobiles in dialing order, E.164, comma-separated. They are dialed as `tech-1`, `tech-2`, `tech-3` (`tech-2-failure`, `tech-3-failure` when dialed from `onFailure`). Repeat a number if you have fewer. |
 | `RELAY_PUBLIC_URL` | Public `wss://…/relay` URL of this server |
 | `HOLD_MUSIC_URL` | Public URL of the hold music (e.g. an MP3). It does not loop, so make it last about 70 s (3 × `DIAL_TIMEOUT_SECONDS` plus the whisper). The sample in `.env.example` lasts only 12 s. |
 | `LLM_API_KEY` | Gemini API key. The model is set by `LLM_MODEL` in `src/config.ts` (`gemini-3.5-flash-lite`). |

@@ -1,6 +1,7 @@
 package com.sinch.demo;
 
 import static com.sinch.demo.Handoff.AI_AGENT;
+import static com.sinch.demo.Handoff.FAILURE_CALL_NAMES;
 import static com.sinch.demo.Handoff.INBOUND;
 import static com.sinch.demo.Handoff.MAIN_BRIDGE;
 import static com.sinch.demo.Handoff.TECHNICIAN_CALL_NAMES;
@@ -41,6 +42,7 @@ public final class SetupService {
         onHangup -> {
           onHangup.hangup(AI_AGENT);
           TECHNICIAN_CALL_NAMES.forEach(onHangup::hangup);
+          FAILURE_CALL_NAMES.forEach(onHangup::hangup);
         };
 
     client

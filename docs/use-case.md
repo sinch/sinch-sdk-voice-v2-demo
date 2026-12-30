@@ -33,14 +33,14 @@ The whole call is one Voice API v2 session with one bridge, `main-bridge`. Every
 | --- | --- |
 | `inbound` | The customer's PSTN call to the Sinch number. |
 | `ai-agent` | The Voice Relay leg, connected to our server over a WebSocket. |
-| `tech-1`, `tech-2`, `tech-3` | The technician mobiles, dialed in this order during a handoff. |
+| `tech-1`, `tech-2`, `tech-3` | The technician mobiles, dialed in this order during a handoff. When dialed from `onFailure`, the last two are named `tech-2-failure` and `tech-3-failure`. |
 
 The service's STATIC call behavior, set once by the setup script (`setup_service.py`, `setup-service.ts` or `SetupService.java`), builds the starting point:
 
 1. `answer` the `inbound` leg.
 2. `bridgeCall` it into `main-bridge`.
 3. `dial` the `ai-agent` leg to a `VOICE_RELAY` destination (our WebSocket URL, TTS voice and STT language). When it answers, it joins `main-bridge` too.
-4. An `onHangup` on the `inbound` leg: when the customer hangs up, hang up `ai-agent`, `tech-1`, `tech-2` and `tech-3`.
+4. An `onHangup` on the `inbound` leg: when the customer hangs up, hang up `ai-agent` and every technician leg, including the `-failure` ones.
 
 ## Call flow
 

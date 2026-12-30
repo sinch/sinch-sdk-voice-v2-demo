@@ -10,6 +10,9 @@ export const AI_AGENT = 'ai-agent';
 export const MAIN_BRIDGE = 'main-bridge';
 // Dialing order. Same length as TECHNICIANS in config.ts.
 export const TECHNICIAN_CALL_NAMES = ['tech-1', 'tech-2', 'tech-3'];
+// A dial in onFailure uses its own callName, different from the dial in the other handlers.
+// tech-1 is never dialed from onFailure.
+export const FAILURE_CALL_NAMES = ['tech-2-failure', 'tech-3-failure'];
 
 const WHISPER_PREFIX = 'Acme Fiber transfer. ';
 // messagesName of the transfer notice and hold music, stopped when a technician answers.
@@ -33,30 +36,39 @@ export function buildHandoffCommands(config: Config, summary: string): Voice.v2.
   const noticeAndMusic = new Voice.v2.CommandsSequenceCreator().messages((messages) =>
     messages.name(HOLD_MUSIC).text(TRANSFER_NOTICE, voice).play(config.holdMusicUrl),
   );
-  return dialTechnician(noticeAndMusic, 0, config, whisperText).build();
+  return dialTechnician(noticeAndMusic, 0, TECHNICIAN_CALL_NAMES[0], config, whisperText).build();
 }
 
 /** Inbound leg: dial one technician. If they don't answer, decline, are busy or fail, dial the next or end. */
 function dialTechnician(
   sequence: CommandsSequence,
   index: number,
+  callName: string,
   config: Config,
   whisperText: string,
 ): CommandsSequence {
   const isLast = index === TECHNICIAN_CALL_NAMES.length - 1;
-  const nextStep = (next: CommandsSequence) =>
-    isLast ? buildNoTechnicianCommands(next, config.ttsVoice) : dialTechnician(next, index + 1, config, whisperText);
+  const nextStep = (afterFailure: boolean) => (next: CommandsSequence) =>
+    isLast
+      ? buildNoTechnicianCommands(next, config.ttsVoice)
+      : dialTechnician(
+          next,
+          index + 1,
+          afterFailure ? FAILURE_CALL_NAMES[index] : TECHNICIAN_CALL_NAMES[index + 1],
+          config,
+          whisperText,
+        );
   return sequence.dial((technician) =>
     technician
       .to(Voice.v2.Destination.phone(config.technicianNumbers[index]))
       .from(Voice.v2.Destination.phone(config.sinchNumber))
-      .name(TECHNICIAN_CALL_NAMES[index])
+      .name(callName)
       .timeoutDurationSeconds(config.dialTimeoutSeconds)
       .onAnswer((answered) => buildWhisperCommands(answered, config.ttsVoice, whisperText))
-      .onTimeout(nextStep)
-      .onBusy(nextStep)
-      .onReject(nextStep)
-      .onFailure(nextStep)
+      .onTimeout(nextStep(false))
+      .onBusy(nextStep(false))
+      .onReject(nextStep(false))
+      .onFailure(nextStep(true))
       .onHangup((hangup) => hangup.hangup({ name: INBOUND })),
   );
 }

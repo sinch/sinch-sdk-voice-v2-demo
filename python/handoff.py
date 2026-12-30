@@ -15,6 +15,9 @@ AI_AGENT: str = "ai-agent"
 MAIN_BRIDGE: str = "main-bridge"
 # Dialing order. Same length as config.TECHNICIANS.
 TECHNICIAN_CALL_NAMES: list[str] = ["tech-1", "tech-2", "tech-3"]
+# A dial in onFailure uses its own callName, different from the dial in the other handlers.
+# tech-1 is never dialed from onFailure.
+FAILURE_CALL_NAMES: list[str] = ["tech-2-failure", "tech-3-failure"]
 
 WHISPER_PREFIX: str = "Acme Fiber transfer. "
 # messagesName of the transfer notice and hold music, stopped when a technician answers.
@@ -36,27 +39,37 @@ def build_handoff_commands(config: Config, summary: str) -> CommandsSequenceCrea
     notice_and_music: CommandsSequenceCreator = (
         CommandsSequenceCreator().messages(name=HOLD_MUSIC).text(TRANSFER_NOTICE, voice).play(config.hold_music_url)
     )
-    return dial_technician(notice_and_music, 0, config, voice, whisper_text)
+    return dial_technician(notice_and_music, 0, TECHNICIAN_CALL_NAMES[0], config, voice, whisper_text)
 
 
 def dial_technician(
-    sequence: CommandsSequenceCreator, index: int, config: Config, voice: VoiceNameEnum, whisper_text: str
+    sequence: CommandsSequenceCreator,
+    index: int,
+    call_name: str,
+    config: Config,
+    voice: VoiceNameEnum,
+    whisper_text: str,
 ) -> CommandsSequenceCreator:
     """Inbound leg: dial one technician. If they don't answer, decline, are busy or fail, dial the next or end."""
     if index == len(TECHNICIAN_CALL_NAMES) - 1:
         next_step: CommandsSequenceCreator = build_no_technician_commands(voice)
+        failure_step: CommandsSequenceCreator = next_step
     else:
-        next_step = dial_technician(CommandsSequenceCreator(), index + 1, config, voice, whisper_text)
+        next_name: str = TECHNICIAN_CALL_NAMES[index + 1]
+        next_step = dial_technician(CommandsSequenceCreator(), index + 1, next_name, config, voice, whisper_text)
+        failure_step = dial_technician(
+            CommandsSequenceCreator(), index + 1, FAILURE_CALL_NAMES[index], config, voice, whisper_text
+        )
     return sequence.dial(
         Destination.phone(config.technician_numbers[index]),
         from_=Destination.phone(config.sinch_number),
-        name=TECHNICIAN_CALL_NAMES[index],
+        name=call_name,
         timeout_duration_seconds=config.dial_timeout_seconds,
         on_answer=build_whisper_commands(voice, whisper_text),
         on_timeout=next_step,
         on_busy=next_step,
         on_reject=next_step,
-        on_failure=next_step,
+        on_failure=failure_step,
         on_hangup=CommandsSequenceCreator().hangup(INBOUND),
     )
 

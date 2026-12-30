@@ -39,7 +39,7 @@ The whole call is one Voice API v2 session. Every participant in it is a **call 
 | --- | --- |
 | `inbound` | The customer's call to the Sinch number. |
 | `ai-agent` | The Voice Relay leg, connected to your server over a WebSocket. |
-| `tech-1`, `tech-2`, `tech-3` | The technician mobiles, dialed in this order during a handoff. |
+| `tech-1`, `tech-2`, `tech-3` | The technician mobiles, dialed in this order during a handoff. When dialed from `onFailure`, the last two are named `tech-2-failure` and `tech-3-failure`. |
 
 At the start of the call, `main-bridge` holds `inbound` and `ai-agent`. After a successful handoff, it holds `inbound` and one technician.
 
@@ -160,7 +160,9 @@ client.voice.v2.services.update(
         .hangup(AI_AGENT)
         .hangup("tech-1")
         .hangup("tech-2")
-        .hangup("tech-3"),
+        .hangup("tech-3")
+        .hangup("tech-2-failure")
+        .hangup("tech-3-failure"),
     ),
 )
 ```
@@ -234,7 +236,7 @@ The `summary` is what the technician hears, so the prompt asks for two or three 
 
 ## Build the handoff
 
-This is the command sequence the server sends to the `inbound` leg. Only the first technician's `dial` is shown, and `next_technician` stands for the same `dial` for `tech-2`, which nests `tech-3`:
+This is the command sequence the server sends to the `inbound` leg. Only the first technician's `dial` is shown, `next_technician` stands for the same `dial` for `tech-2`, which nests `tech-3`, and `next_technician_after_failure` is the same again with the call named `tech-2-failure`:
 
 ```python
 whisper = "Acme Fiber transfer. " + summary
@@ -258,11 +260,12 @@ handoff = (
             .bridge_call(MAIN_BRIDGE)
             .hangup(AI_AGENT),
         ),
-        # No answer, declined, busy or unreachable: the same dial for tech-2, which nests tech-3.
+        # No answer, declined or busy: the same dial for tech-2, which nests tech-3.
         on_timeout=next_technician,
         on_busy=next_technician,
         on_reject=next_technician,
-        on_failure=next_technician,
+        # Unreachable: the same dial, under a different call name.
+        on_failure=next_technician_after_failure,
         on_hangup=CommandsSequenceCreator().hangup(INBOUND),
     )
 )
@@ -273,7 +276,7 @@ Step by step:
 1. **Hold music.** The transfer announcement and the hold music go in a named group of messages (`HOLD_MUSIC`), so a later command can stop them.
 2. **Dial.** While they play, `dial` calls the first technician from your Sinch number and waits up to 15 seconds.
 3. **`onAnswer`.** If the technician answers, they hear the summary first (the "whisper"). When it finishes, the music stops, the technician is bridged with the customer and the AI leg hangs up.
-4. **`onTimeout`, `onBusy`, `onReject` and `onFailure`.** If the technician doesn't answer in time, is busy, declines the call or can't be reached, the same `dial` runs for the next technician.
+4. **`onTimeout`, `onBusy`, `onReject` and `onFailure`.** If the technician doesn't answer in time, is busy, declines the call or can't be reached, the same `dial` runs for the next technician. In `onFailure`, that `dial` must use its own call name (`tech-2-failure`, `tech-3-failure`).
 5. **`onHangup`.** If the technician hangs up later, the customer's call ends too.
 
 The whisper plays only on the technician's leg. The customer keeps hearing the hold music until the bridge, and the technician knows what the call is about.

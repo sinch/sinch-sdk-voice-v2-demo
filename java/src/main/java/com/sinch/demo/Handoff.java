@@ -16,6 +16,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
  * Builds the handoff SVAML with the SDK helpers, sends it to the inbound leg and writes the
@@ -29,6 +30,10 @@ public final class Handoff {
   public static final String MAIN_BRIDGE = "main-bridge";
   // Dialing order. Same size as Config.TECHNICIANS.
   public static final List<String> TECHNICIAN_CALL_NAMES = List.of("tech-1", "tech-2", "tech-3");
+  // A dial in onFailure uses its own callName, different from the dial in the other handlers.
+  // tech-1 is never dialed from onFailure.
+  public static final List<String> FAILURE_CALL_NAMES =
+      List.of("tech-2-failure", "tech-3-failure");
 
   private static final String WHISPER_PREFIX = "Acme Fiber transfer. ";
   // messagesName of the transfer notice and hold music, stopped when a technician answers.
@@ -63,7 +68,8 @@ public final class Handoff {
                         .name(HOLD_MUSIC)
                         .text(TRANSFER_NOTICE, voice)
                         .play(config.holdMusicUrl()));
-    return dialTechnician(noticeAndMusic, 0, config, whisperText).build();
+    return dialTechnician(noticeAndMusic, 0, TECHNICIAN_CALL_NAMES.get(0), config, whisperText)
+        .build();
   }
 
   /**
@@ -71,29 +77,38 @@ public final class Handoff {
    * next or end.
    */
   private static CommandsSequenceCreator dialTechnician(
-      CommandsSequenceCreator sequence, int index, Config config, String whisperText) {
+      CommandsSequenceCreator sequence,
+      int index,
+      String callName,
+      Config config,
+      String whisperText) {
     boolean isLast = index == TECHNICIAN_CALL_NAMES.size() - 1;
-    Consumer<CommandsSequenceCreator> nextStep =
-        next -> {
-          if (isLast) {
-            buildNoTechnicianCommands(next, config.ttsVoice());
-          } else {
-            dialTechnician(next, index + 1, config, whisperText);
-          }
-        };
+    Function<Boolean, Consumer<CommandsSequenceCreator>> nextStep =
+        afterFailure ->
+            next -> {
+              if (isLast) {
+                buildNoTechnicianCommands(next, config.ttsVoice());
+              } else {
+                String nextName =
+                    afterFailure
+                        ? FAILURE_CALL_NAMES.get(index)
+                        : TECHNICIAN_CALL_NAMES.get(index + 1);
+                dialTechnician(next, index + 1, nextName, config, whisperText);
+              }
+            };
     return sequence.dial(
         Destination.phone(config.technicianNumbers().get(index)),
         technician ->
             technician
                 .from(Destination.phone(config.sinchNumber()))
-                .name(TECHNICIAN_CALL_NAMES.get(index))
+                .name(callName)
                 .timeoutDurationSeconds(config.dialTimeoutSeconds())
                 .onAnswer(
                     answered -> buildWhisperCommands(answered, config.ttsVoice(), whisperText))
-                .onTimeout(nextStep)
-                .onBusy(nextStep)
-                .onReject(nextStep)
-                .onFailure(nextStep)
+                .onTimeout(nextStep.apply(false))
+                .onBusy(nextStep.apply(false))
+                .onReject(nextStep.apply(false))
+                .onFailure(nextStep.apply(true))
                 .onHangup(hangup -> hangup.hangup(INBOUND)));
   }
 
