@@ -1,6 +1,6 @@
 # Acme Fiber voice agent: Node.js
 
-A customer calls a Sinch number and an AI agent answers through Voice Relay: Sinch does speech-to-text and text-to-speech, and this server only exchanges text with the agent. When the agent decides the call needs a human, or the customer presses 1, the server sends one `PATCH` and Sinch does the rest. It plays a transfer notice and hold music, dials the technicians in order, plays a summary (the "whisper") to the first one who answers, bridges them with the customer and drops the AI leg. If nobody answers, the customer is told to call again later.
+A customer calls a Sinch number and an AI agent answers through Voice Relay: Sinch does speech-to-text and text-to-speech, and this server only exchanges text with the agent. When the agent decides the call needs a human, or the customer presses 1, the server sends one `PATCH` and Sinch does the rest. It plays a transfer notice and hold music, dials the technicians in order, plays a summary (the "whisper") to the first one who answers, bridges them with the customer and drops the AI leg. If nobody answers, a custom event tells the server, which sends a second `PATCH` so the customer is told to call again later.
 
 ```
 Customer calls the Sinch number
@@ -41,7 +41,7 @@ The use case, call flow and escalation rules are in [`docs/use-case.md`](../docs
 | --- | --- |
 | `src/config.ts` | Loads and validates environment variables; creates the Sinch client. |
 | `src/setup-service.ts` | Sets the service STATIC call behavior with the SDK SVAML helpers. Run it again whenever the public URL changes. |
-| `src/app.ts` | HTTP server with `ws`: `WS /relay` (Voice Relay, call state, the keypad option) and `GET /health`. |
+| `src/app.ts` | HTTP server with `ws`: `WS /relay` (Voice Relay, call state, the keypad option), `POST /customEvents` (the custom event when no technician answers) and `GET /health`. |
 | `src/agent.ts` | Google ADK agent (Gemini) with the `transfer_to_human` tool. |
 | `src/handoff.ts` | Builds the handoff SVAML with the SDK helpers, sends the `PATCH` and writes the handoff log. |
 | `src/relay-protocol.ts` | `RelayMessages`: parses and builds Voice Relay messages. |
@@ -83,8 +83,8 @@ Fill in the Sinch credentials, `SINCH_SERVICE_ID`, `SINCH_NUMBER`, `SINCH_VOICE_
 | `SINCH_NUMBER` | Number assigned to `SINCH_SERVICE_ID`; caller ID shown to technicians |
 | `SINCH_VOICE_REGION` | Voice region where your calls run: `NORTH_AMERICA`, `SOUTH_AMERICA`, `EUROPE`, `ASIA_PACIFIC`, `AUSTRALIA` or `GLOBAL`. `GLOBAL` sends each request to the closest region, it does not reach calls in every region. |
 | `TECHNICIAN_NUMBERS` | Exactly three technician mobiles in dialing order, E.164, comma-separated. They are dialed as `tech-1`, `tech-2`, `tech-3` (`tech-2-failure`, `tech-3-failure` when dialed from `onFailure`). Repeat a number if you have fewer. |
-| `RELAY_PUBLIC_URL` | Public `wss://…/relay` URL of this server |
-| `HOLD_MUSIC_URL` | Public URL of the hold music (e.g. an MP3). It does not loop, so make it last about 70 s (3 × `DIAL_TIMEOUT_SECONDS` plus the whisper). The sample in `.env.example` lasts only 12 s. |
+| `RELAY_PUBLIC_URL` | Public `wss://…/relay` URL of this server. The custom event URL (`https://…/customEvents`) is built from it. |
+| `HOLD_MUSIC_URL` | Public URL of the hold music (e.g. an MP3). It is played 9 times in a row, and the total must cover 3 × `DIAL_TIMEOUT_SECONDS` plus the whisper (about 70 s). The 12 s sample in `.env.example` covers that. |
 | `LLM_API_KEY` | Gemini API key. The model is set by `LLM_MODEL` in `src/config.ts` (`gemini-3.5-flash-lite`). |
 | `TEST_FROM_NUMBER`, `TEST_PHONE_NUMBER` | Optional. Only for `npm run call-sinch-phone-number` (step 6) |
 

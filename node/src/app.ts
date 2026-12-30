@@ -1,15 +1,17 @@
 /**
- * Voice Relay WebSocket server (/relay) with the AI agent and the handoff, plus GET /health.
+ * Voice Relay WebSocket server (/relay) with the AI agent and the handoff, plus POST /customEvents and GET /health.
  *
  *   1. Sinch sends connect: the server answers and greets the customer.
  *   2. Each transcript goes to the agent, and its reply goes back as text.
  *   3. On transfer_to_human or DTMF 1, the server PATCHes the customer's leg and stays silent.
+ *   4. If no technician answers, Sinch sends a custom event to POST /customEvents and the server PATCHes the leg again.
  *
  * Run: npm start
  */
 
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { VoiceV2CallbackWebhooks } from '@sinch/sdk-core';
 import type { SinchClient } from '@sinch/sdk-core';
 import { WebSocket, WebSocketServer } from 'ws';
 import { SupportAgent } from './agent.ts';
@@ -122,6 +124,27 @@ async function handleTranscript(
   send(websocket, RelayMessages.text(reply || APOLOGY));
 }
 
+async function handleCustomEvent(
+  request: IncomingMessage,
+  response: ServerResponse,
+  config: Config,
+  client: SinchClient,
+): Promise<void> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of request) {
+    chunks.push(chunk);
+  }
+  const event = VoiceV2CallbackWebhooks.parseEvent(JSON.parse(Buffer.concat(chunks).toString('utf-8')));
+  log(`EVENT << ${event.event}  callName=${event.call.callName}`);
+  if (event.event === 'call.webhook.' + handoff.NO_TECHNICIAN_EVENT) {
+    await handoff.sendNoTechnician(client, config, event.call.sessionId!);
+    log('    PATCH no technician → sent');
+  }
+  // No commands to return: the inbound leg already got them through the PATCH.
+  response.writeHead(200, { 'Content-Type': 'application/json' });
+  response.end(VoiceV2CallbackWebhooks.serializeResponse(VoiceV2CallbackWebhooks.response({ commands: [] })));
+}
+
 export function createApp(config: Config): ReturnType<typeof createServer> {
   const client = createSinchClient(config);
 
@@ -129,6 +152,14 @@ export function createApp(config: Config): ReturnType<typeof createServer> {
     if (request.method === 'GET' && request.url === '/health') {
       response.writeHead(200, { 'Content-Type': 'application/json' });
       response.end(JSON.stringify({ status: 'ok' }));
+      return;
+    }
+    if (request.method === 'POST' && request.url === '/customEvents') {
+      handleCustomEvent(request, response, config, client).catch((error) => {
+        log(`    [!] custom event failed: ${error}`);
+        response.writeHead(500);
+        response.end();
+      });
       return;
     }
     response.writeHead(404);

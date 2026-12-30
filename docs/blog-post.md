@@ -8,7 +8,7 @@ AI voice agents handle routine calls well, but some calls need a person. When th
 
 What you want is a warm transfer: the customer stays on the line and hears hold music, and the technician who picks up first hears a short summary of the problem.
 
-Sinch Voice API v2 lets you set up an AI agent that answers your customers' calls, and lets you change a call while it's in progress, for example to transfer it to a technician. In this post, you set up the whole transfer with a single request that configures the hold music, which technicians to dial and in what order, and what to tell the customer if nobody answers.
+Sinch Voice API v2 lets you set up an AI agent that answers your customers' calls, and lets you change a call while it's in progress, for example to transfer it to a technician. In this post, you set up the transfer with a single request that configures the hold music and which technicians to dial and in what order. If nobody answers, a custom event lets your server know, so it can tell the customer that no technician is available.
 
 Voice API v2 is in public preview, so features, limits, documentation, and behavior can still change.
 
@@ -57,17 +57,17 @@ Before the handoff                     After the handoff
 
 The `ai-agent` leg is a **Voice Relay** destination. Sinch does the speech-to-text and text-to-speech, and your server exchanges JSON messages with it over a WebSocket: Sinch sends `connect` when the call starts, `text` with each transcript and `dtmf` when the caller presses a key; your server answers with `text` messages that Sinch speaks to the caller. You don't have to deal with audio streams.
 
-### The handoff is one PATCH request
+### The handoff starts with one PATCH request
 
 Voice API v2 controls a call with SVAML commands: play a message, play music, dial a number, bridge two legs, hang up. You send them as a sequence and Sinch starts them in order. Some commands are [non-blocking](https://developers.sinch.com/docs/voice-2.0/whatsnew#svaml-v2-powerful-serverless--dynamic-call-control), for example `messages`, `dial` and `amd`: Sinch doesn't wait for them to finish before starting the next command. Others, such as `pause` and `menu`, are blocking and make Sinch wait. That's why the hold music plays *while* the technicians are dialed.
 
 Some commands, like `dial`, also have **event handlers**, for example `onAnswer`, `onBusy`, `onReject`, `onTimeout`, `onFailure` and `onHangup`. Each handler holds its own sequence of commands, which Sinch runs only if that event happens. Nest handlers inside handlers and you get a decision tree.
 
-For the transfer, your server sends that whole decision tree to the `inbound` leg in one PATCH request.
+For the transfer, your server sends that whole decision tree to the `inbound` leg in one PATCH request. The last branch of the tree, when nobody answers, raises a [custom event](#when-nobody-answers) that calls your server back.
 
 ```text
 PATCH → inbound
-├─ say "I'm connecting you with a technician." and play hold music
+├─ say "I'm connecting you with a technician." and play hold music 9 times
 └─ dial tech-1
    ├─ onAnswer ─► whisper the summary, then:
    │              stop hold music · bridge to main-bridge · hang up ai-agent
@@ -75,7 +75,12 @@ PATCH → inbound
       ├─ onAnswer ─► (same as tech-1)
       └─ onTimeout / onBusy / onReject / onFailure ─► dial tech-3
          ├─ onAnswer ─► (same as tech-1)
-         └─ onTimeout / onBusy / onReject / onFailure ─► say "no technician is available" · hang up
+         └─ onTimeout / onBusy / onReject / onFailure ─► custom event "no-technician"
+
+POST /customEvents on your server
+
+PATCH → inbound
+└─ stop hold music · say "no technician is available" · hang up
 ```
 
 
@@ -118,9 +123,9 @@ Fill in `.env`:
 | `SINCH_NUMBER` | The number assigned to that service. |
 | `SINCH_VOICE_REGION` | Voice region where your calls run: `NORTH_AMERICA`, `SOUTH_AMERICA`, `EUROPE`, `ASIA_PACIFIC`, `AUSTRALIA` or `GLOBAL`. `GLOBAL` sends each request to the closest region, it does not reach calls in every region. With the wrong region, the handoff fails with `Call ... not found`. |
 | `TECHNICIAN_NUMBERS` | Three technician mobiles in dialing order, E.164, comma-separated. Repeat a number if you have fewer. |
-| `HOLD_MUSIC_URL` | A public URL of an MP3 to play while technicians ring. It does not loop, so make it last at least 70 seconds (see [Production considerations](#production-considerations)). The sample in `.env.example` lasts only 12 seconds. |
+| `HOLD_MUSIC_URL` | A public URL of an MP3 to play while technicians ring. It is played 9 times in a row, which must add up to at least 70 seconds. The 12-second sample in `.env.example` covers that. |
 | `LLM_API_KEY` | Your Gemini API key. |
-| `RELAY_PUBLIC_URL` | Your server's public WebSocket URL. You set it below, after starting the tunnel. |
+| `RELAY_PUBLIC_URL` | Your server's public WebSocket URL. You set it below, after starting the tunnel. The demo builds the custom event URL (`https://<host>/customEvents`) from it. |
 
 Start a tunnel in a separate terminal:
 
@@ -241,11 +246,11 @@ This is the command sequence the server sends to the `inbound` leg. Only the fir
 ```python
 whisper = "Acme Fiber transfer. " + summary
 
-handoff = (
+commands = (
     CommandsSequenceCreator()
     .messages(name=HOLD_MUSIC)
     .text("I'm connecting you with a technician.", voice)
-    .play(config.hold_music_url)
+    .play(config.hold_music_url)  # The repository queues the music 9 times.
     .dial(
         Destination.phone(config.technician_numbers[0]),
         from_=Destination.phone(config.sinch_number),
@@ -281,6 +286,39 @@ Step by step:
 
 The whisper plays only on the technician's leg. The customer keeps hearing the hold music until the bridge, and the technician knows what the call is about.
 
+### When nobody answers
+
+After `tech-3` there is nobody left to dial, so its `onTimeout`, `onBusy`, `onReject` and `onFailure` handlers raise a custom event:
+
+```python
+no_technician = CommandsSequenceCreator().custom_events("no-technician", config.custom_events_url)
+```
+
+Sinch sends the event to your server, and the server sends a PATCH request to the `inbound` leg with the message for the customer:
+
+```python
+async def custom_events(request):
+    sinch_events = client.voice.v2.sinch_events
+    event = sinch_events.parse_event(await request.body(), dict(request.headers))
+    if event.event == "call.customEvent.no-technician":
+        commands = (
+            CommandsSequenceCreator()
+            .stop_messages(HOLD_MUSIC)
+            .text(
+                "Sorry, no technician is available right now. Please call us again later.",
+                voice,
+                on_finish=CommandsSequenceCreator().hangup(AI_AGENT).hangup(INBOUND),
+            )
+        )
+        await asyncio.to_thread(
+            client.voice.v2.calls.interact_by_call_name, event.call.session_id, INBOUND, commands
+        )
+    # No commands to return: the inbound leg already got them through the PATCH.
+    return JSONResponse(sinch_events.serialize_response(sinch_events.build_response([])))
+```
+
+The server registers it next to the WebSocket endpoint.
+
 ## Send the handoff
 
 When the handoff starts, the server first sends an interrupt command on the WebSocket. This stops any text-to-speech batch that is still playing. Then it runs the handoff:
@@ -296,7 +334,7 @@ The server knows the `callId` of the `ai-agent` leg from the `connect` message, 
 
 ```python
 session_id = client.voice.v2.calls.get(ai_agent_call_id).session_id
-client.voice.v2.calls.interact_by_call_name(session_id, INBOUND, handoff)
+client.voice.v2.calls.interact_by_call_name(session_id, INBOUND, commands)
 ```
 
 ## Try it
@@ -323,7 +361,7 @@ Call your Sinch number from a phone that isn't in `TECHNICIAN_NUMBERS`. Things t
 - Ask to cancel your contract. That's `out_of_scope`.
 - Press 1. You're transferred right away.
 - Decline the call on a technician phone. Sinch dials the next technician.
-- Let the technician phones ring. You hear the "no technician" message.
+- Let the technician phones ring. You hear the "no technician" message, and the server terminal shows the custom event and the second PATCH request.
 
 When the handoff works, the server terminal shows the reason and the summary, followed by a confirmation that the PATCH request was sent:
 
@@ -339,16 +377,11 @@ The demo also appends each handoff to `handoffs.jsonl` in the project directory,
 
 ## Production considerations
 
-- **Hold music doesn't loop.** Make the file last longer than the worst case, which is the time from the start of the handoff until a technician joins the call. In this demo that is:
-  - The transfer notice: a few seconds.
-  - Three dial timeouts of 15 seconds each: 45 seconds, if every technician rings until the timeout.
-  - The whisper to the last technician: up to 15 seconds.
-
-  That adds up to about 65 seconds, so use a file of at least 70 seconds.
 - **The technician list is fixed in the command.** A real contact center would pick technicians by availability or skill.
 - **Voicemail can answer for a technician.** A technician's voicemail may pick up the call before a person does. The [`amd`](https://developers.sinch.com/docs/voice-2.0/api-reference/svaml) (answering machine detection) command can tell a human from a machine, but it doesn't pause the sequence: the next command runs right away while detection runs in the background. Put the `bridgeCall` in the `onHuman` handler of the `amd` command, so the customer is bridged only when a person answers.
 - **Corrected transcripts are ignored.** The corrected text contains the earlier text plus any new speech, for example "Thank you." followed by "Thank you.\nOh, that's nice.". Ignoring it avoids answering the same utterance twice, but the agent never sees what the caller added. To handle it, keep the last text the agent answered and, when a correction starts with that text, send the agent only the new part.
 - **The `/relay` WebSocket is unauthenticated.** The demo accepts any connection. Restrict who can connect before going to production. One way is to put a shared secret in the `callHeaders` of the Voice Relay destination. Sinch sends them in the `connect` message, so the server can check the secret there and close the connection if it doesn't match.
+- **The `/customEvents` endpoint doesn't check who calls it.** Validate the request signature with `client.voice.v2.sinch_events.validate_authentication_header` before going to production.
 - **LLM calls have no timeout.** Messages are handled one at a time, so a slow LLM response delays everything behind it, including a keypress.
 - **If the AI leg drops, Voice Relay doesn't reconnect.** The customer is left alone in the bridge, and the demo only logs that the WebSocket closed.
 - **Region.** The SDK client uses the voice region in `SINCH_VOICE_REGION`. Set it to the region where your calls run.

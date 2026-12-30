@@ -38,6 +38,11 @@ public final class Handoff {
   private static final String WHISPER_PREFIX = "Acme Fiber transfer. ";
   // messagesName of the transfer notice and hold music, stopped when a technician answers.
   private static final String HOLD_MUSIC = "hold-music";
+  // There is no loop option, so the music is queued several times. A messages command takes at
+  // most 10 messages: the transfer notice and 9 repeats.
+  private static final int HOLD_MUSIC_REPEATS = 9;
+  // Custom event raised when the last technician doesn't answer.
+  public static final String NO_TECHNICIAN_EVENT = "no-technician";
   private static final String TRANSFER_NOTICE = "I'm connecting you with a technician.";
   private static final String NO_TECHNICIAN_TEXT =
       "Sorry, no technician is available right now. Please call us again later.";
@@ -54,7 +59,7 @@ public final class Handoff {
   /**
    * Inbound leg: transfer notice and hold music, then dial tech-1, tech-2, tech-3 in turn. The
    * first to answer hears the whisper and joins the customer; if nobody answers,
-   * NO_TECHNICIAN_TEXT and hang up.
+   * NO_TECHNICIAN_EVENT is raised.
    */
   public static List<SvamlCommand> buildHandoffCommands(Config config, String summary) {
     String voice = config.ttsVoice();
@@ -63,11 +68,12 @@ public final class Handoff {
     CommandsSequenceCreator noticeAndMusic =
         CommandsSequenceCreator.create()
             .messages(
-                messages ->
-                    messages
-                        .name(HOLD_MUSIC)
-                        .text(TRANSFER_NOTICE, voice)
-                        .play(config.holdMusicUrl()));
+                messages -> {
+                  messages.name(HOLD_MUSIC).text(TRANSFER_NOTICE, voice);
+                  for (int repeat = 0; repeat < HOLD_MUSIC_REPEATS; repeat++) {
+                    messages.play(config.holdMusicUrl());
+                  }
+                });
     return dialTechnician(noticeAndMusic, 0, TECHNICIAN_CALL_NAMES.get(0), config, whisperText)
         .build();
   }
@@ -87,7 +93,7 @@ public final class Handoff {
         afterFailure ->
             next -> {
               if (isLast) {
-                buildNoTechnicianCommands(next, config.ttsVoice());
+                next.customEvents(NO_TECHNICIAN_EVENT, config.customEventsUrl());
               } else {
                 String nextName =
                     afterFailure
@@ -135,6 +141,21 @@ public final class Handoff {
             NO_TECHNICIAN_TEXT,
             voice,
             apology -> apology.onFinish(hangup -> hangup.hangup(AI_AGENT).hangup(INBOUND)));
+  }
+
+  /**
+   * PATCH the inbound leg with the "no technician" message. The custom event comes from the last
+   * technician's handlers, so the message is addressed to the inbound leg by name.
+   */
+  public static void sendNoTechnician(SinchClient client, Config config, String sessionId) {
+    List<SvamlCommand> commands =
+        buildNoTechnicianCommands(CommandsSequenceCreator.create(), config.ttsVoice()).build();
+    client
+        .voice()
+        .v2()
+        .calls()
+        .interactByCallName(
+            sessionId, INBOUND, CallPatchRequest.builder().setCommands(commands).build());
   }
 
   /** Inbound leg: apologize, then hang up the AI leg and the caller. */

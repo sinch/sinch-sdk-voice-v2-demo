@@ -51,6 +51,7 @@ export interface Config {
   technicianNumbers: string[];
   dialTimeoutSeconds: number;
   relayPublicUrl: string;
+  customEventsUrl: string;
   holdMusicUrl: string;
   ttsVoice: string;
   sttLanguage: string;
@@ -106,6 +107,8 @@ export function loadConfig(): Config {
     technicianNumbers,
     dialTimeoutSeconds: DIAL_TIMEOUT_SECONDS,
     relayPublicUrl: values.RELAY_PUBLIC_URL,
+    // Same server as the relay: wss://<host>/relay -> https://<host>/customEvents
+    customEventsUrl: values.RELAY_PUBLIC_URL.replace(/^ws/, 'http').replace(/\/[^/]*$/, '') + '/customEvents',
     holdMusicUrl: values.HOLD_MUSIC_URL,
     ttsVoice: TTS_VOICE,
     sttLanguage: STT_LANGUAGE,

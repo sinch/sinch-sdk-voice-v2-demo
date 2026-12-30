@@ -72,6 +72,11 @@ public record Config(
   // Must match the size of Handoff.TECHNICIAN_CALL_NAMES.
   public static final int TECHNICIANS = 3;
 
+  /** Same server as the relay: wss://&lt;host&gt;/relay -> https://&lt;host&gt;/customEvents */
+  public String customEventsUrl() {
+    return relayPublicUrl.replaceFirst("^ws", "http").replaceFirst("/[^/]*$", "") + "/customEvents";
+  }
+
   public static Config load() {
     Dotenv dotenv = Dotenv.configure().ignoreIfMissing().load();
     Map<String, String> values = new HashMap<>();

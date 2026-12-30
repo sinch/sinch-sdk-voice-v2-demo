@@ -47,6 +47,8 @@ class Config:
         ]
         self.dial_timeout_seconds: int = DIAL_TIMEOUT_SECONDS
         self.relay_public_url: str = values["RELAY_PUBLIC_URL"]
+        # Same server as the relay: wss://<host>/relay -> https://<host>/customEvents
+        self.custom_events_url: str = "http" + self.relay_public_url.removeprefix("ws").rsplit("/", 1)[0] + "/customEvents"
         self.hold_music_url: str = values["HOLD_MUSIC_URL"]
         self.tts_voice: str = TTS_VOICE
         self.stt_language: str = STT_LANGUAGE

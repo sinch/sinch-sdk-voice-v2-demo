@@ -11,18 +11,18 @@ The customer gets to a human in one of two ways:
 - **The agent decides.** It calls the `transfer_to_human` tool, for example when the problem needs a technician.
 - **The customer presses 1.** The greeting offers it, and it works even if the LLM is down.
 
-The server then sends **one `PATCH`** to the customer's call leg, and Sinch runs the rest of the call on its own:
+The server then sends **one `PATCH`** to the customer's call leg, and Sinch runs the dialing on its own:
 
 1. It tells the customer "I'm connecting you with a technician." and plays hold music.
 2. It dials three technician mobiles, one after another.
 3. It plays an LLM-written summary (the "whisper") to the first technician who answers, then bridges them with the customer and drops the AI.
-4. If nobody answers, it tells the customer that no technician is available and hangs up.
+4. If nobody answers, a custom event tells the server, which sends a second `PATCH`: the customer hears that no technician is available and the call ends.
 
 Once the handoff starts, the AI stays silent and the call never goes back to it.
 
 ## What the demo shows
 
-- **The Sinch SDKs and their SVAML v2 helpers.** Every Voice API call and every SVAML sequence is built with the SDK (Python, Node.js or Java, with the same behavior): the service's call behavior, the handoff with its nested dial chain, and the fallback that hangs up.
+- **The Sinch SDKs and their SVAML v2 helpers.** Every Voice API call and every SVAML sequence is built with the SDK (Python, Node.js or Java, with the same behavior): the service's call behavior, the handoff with its nested dial chain, the custom event and the fallback that hangs up.
 - **Voice Relay with an LLM agent.** The server never handles audio, only text messages over a WebSocket.
 
 ## Call legs
@@ -85,11 +85,15 @@ Sinch dials technicians 1, 2 and 3, one after another
    server asks the agent for a summary. Both paths end in the same place: one
    `PATCH` to the `inbound` leg.
 
-4. **Sinch runs the handoff on its own.** It tells the customer it is
-   connecting them and plays hold music, dials `tech-1`, `tech-2` and `tech-3`
-   in order, whispers the summary to the first one who answers and bridges them
-   with the customer, dropping `ai-agent`. If nobody answers, it tells the
-   customer and hangs up.
+4. **Sinch runs the handoff.** It tells the customer it is connecting them and
+   plays hold music, dials `tech-1`, `tech-2` and `tech-3` in order, whispers
+   the summary to the first one who answers and bridges them with the customer,
+   dropping `ai-agent`.
+
+5. **Nobody answers.** After the last technician, Sinch sends the
+   `no-technician` custom event to `POST /customEvents`. The server sends a
+   `PATCH` to the `inbound` leg that stops the music, tells the customer and
+   hangs up.
 
 ## Escalation
 

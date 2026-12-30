@@ -22,6 +22,11 @@ FAILURE_CALL_NAMES: list[str] = ["tech-2-failure", "tech-3-failure"]
 WHISPER_PREFIX: str = "Acme Fiber transfer. "
 # messagesName of the transfer notice and hold music, stopped when a technician answers.
 HOLD_MUSIC: str = "hold-music"
+# There is no loop option, so the music is queued several times. A messages command takes at most 10 messages:
+# the transfer notice and 9 repeats.
+HOLD_MUSIC_REPEATS: int = 9
+# Custom event raised when the last technician doesn't answer.
+NO_TECHNICIAN_EVENT: str = "no-technician"
 TRANSFER_NOTICE: str = "I'm connecting you with a technician."
 NO_TECHNICIAN_TEXT: str = "Sorry, no technician is available right now. Please call us again later."
 HANDOFF_FAILED_TEXT: str = "Sorry, I couldn't reach a technician. Please call us again later."
@@ -32,13 +37,13 @@ HANDOFF_LOG_PATH: str = "handoffs.jsonl"
 
 def build_handoff_commands(config: Config, summary: str) -> CommandsSequenceCreator:
     """Inbound leg: transfer notice and hold music, then dial tech-1, tech-2, tech-3 in turn.
-    The first to answer hears the whisper and joins the customer; if nobody answers, NO_TECHNICIAN_TEXT and hang up.
+    The first to answer hears the whisper and joins the customer; if nobody answers, NO_TECHNICIAN_EVENT is raised.
     """
     voice: VoiceNameEnum = VoiceNameEnum(config.tts_voice)
     whisper_text: str = (WHISPER_PREFIX + summary)[:MAX_SAY_LENGTH]
-    notice_and_music: CommandsSequenceCreator = (
-        CommandsSequenceCreator().messages(name=HOLD_MUSIC).text(TRANSFER_NOTICE, voice).play(config.hold_music_url)
-    )
+    notice_and_music = CommandsSequenceCreator().messages(name=HOLD_MUSIC).text(TRANSFER_NOTICE, voice)
+    for _ in range(HOLD_MUSIC_REPEATS):
+        notice_and_music = notice_and_music.play(config.hold_music_url)
     return dial_technician(notice_and_music, 0, TECHNICIAN_CALL_NAMES[0], config, voice, whisper_text)
 
 
@@ -52,7 +57,9 @@ def dial_technician(
 ) -> CommandsSequenceCreator:
     """Inbound leg: dial one technician. If they don't answer, decline, are busy or fail, dial the next or end."""
     if index == len(TECHNICIAN_CALL_NAMES) - 1:
-        next_step: CommandsSequenceCreator = build_no_technician_commands(voice)
+        next_step: CommandsSequenceCreator = CommandsSequenceCreator().custom_events(
+            NO_TECHNICIAN_EVENT, config.custom_events_url
+        )
         failure_step: CommandsSequenceCreator = next_step
     else:
         next_name: str = TECHNICIAN_CALL_NAMES[index + 1]
@@ -90,6 +97,14 @@ def build_no_technician_commands(voice: VoiceNameEnum) -> CommandsSequenceCreato
         voice,
         on_finish=CommandsSequenceCreator().hangup(AI_AGENT).hangup(INBOUND),
     )
+
+
+def send_no_technician(client: SinchClient, config: Config, session_id: str) -> None:
+    """PATCH the inbound leg with the "no technician" message.
+    The custom event comes from the last technician's handlers, so the message is addressed to the inbound leg by name.
+    """
+    commands: CommandsSequenceCreator = build_no_technician_commands(VoiceNameEnum(config.tts_voice))
+    client.voice.v2.calls.interact_by_call_name(session_id, INBOUND, commands)
 
 
 def build_handoff_failed_commands(config: Config) -> CommandsSequenceCreator:

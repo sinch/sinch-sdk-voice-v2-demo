@@ -17,6 +17,11 @@ export const FAILURE_CALL_NAMES = ['tech-2-failure', 'tech-3-failure'];
 const WHISPER_PREFIX = 'Acme Fiber transfer. ';
 // messagesName of the transfer notice and hold music, stopped when a technician answers.
 const HOLD_MUSIC = 'hold-music';
+// There is no loop option, so the music is queued several times. A messages command takes at most 10 messages:
+// the transfer notice and 9 repeats.
+const HOLD_MUSIC_REPEATS = 9;
+// Custom event raised when the last technician doesn't answer.
+export const NO_TECHNICIAN_EVENT = 'no-technician';
 const TRANSFER_NOTICE = "I'm connecting you with a technician.";
 const NO_TECHNICIAN_TEXT = 'Sorry, no technician is available right now. Please call us again later.';
 const HANDOFF_FAILED_TEXT = "Sorry, I couldn't reach a technician. Please call us again later.";
@@ -28,14 +33,17 @@ type CommandsSequence = Voice.v2.CommandsSequenceCreator;
 
 /**
  * Inbound leg: transfer notice and hold music, then dial tech-1, tech-2, tech-3 in turn.
- * The first to answer hears the whisper and joins the customer; if nobody answers, NO_TECHNICIAN_TEXT and hang up.
+ * The first to answer hears the whisper and joins the customer; if nobody answers, NO_TECHNICIAN_EVENT is raised.
  */
 export function buildHandoffCommands(config: Config, summary: string): Voice.v2.SvamlCommand[] {
   const voice = config.ttsVoice;
   const whisperText = (WHISPER_PREFIX + summary).slice(0, MAX_SAY_LENGTH);
-  const noticeAndMusic = new Voice.v2.CommandsSequenceCreator().messages((messages) =>
-    messages.name(HOLD_MUSIC).text(TRANSFER_NOTICE, voice).play(config.holdMusicUrl),
-  );
+  const noticeAndMusic = new Voice.v2.CommandsSequenceCreator().messages((messages) => {
+    messages.name(HOLD_MUSIC).text(TRANSFER_NOTICE, voice);
+    for (let repeat = 0; repeat < HOLD_MUSIC_REPEATS; repeat++) {
+      messages.play(config.holdMusicUrl);
+    }
+  });
   return dialTechnician(noticeAndMusic, 0, TECHNICIAN_CALL_NAMES[0], config, whisperText).build();
 }
 
@@ -50,7 +58,7 @@ function dialTechnician(
   const isLast = index === TECHNICIAN_CALL_NAMES.length - 1;
   const nextStep = (afterFailure: boolean) => (next: CommandsSequence) =>
     isLast
-      ? buildNoTechnicianCommands(next, config.ttsVoice)
+      ? next.webhook((event) => event.trigger(NO_TECHNICIAN_EVENT, config.customEventsUrl))
       : dialTechnician(
           next,
           index + 1,
@@ -84,6 +92,19 @@ function buildWhisperCommands(sequence: CommandsSequence, voice: string, whisper
 function buildNoTechnicianCommands(sequence: CommandsSequence, voice: string): CommandsSequence {
   return sequence.stopMessages(HOLD_MUSIC).text(NO_TECHNICIAN_TEXT, voice, {
     onFinish: (onFinish) => onFinish.hangup({ name: AI_AGENT }).hangup({ name: INBOUND }),
+  });
+}
+
+/**
+ * PATCH the inbound leg with the "no technician" message.
+ * The custom event comes from the last technician's handlers, so the message is addressed to the inbound leg by name.
+ */
+export async function sendNoTechnician(client: SinchClient, config: Config, sessionId: string): Promise<void> {
+  const commands = buildNoTechnicianCommands(new Voice.v2.CommandsSequenceCreator(), config.ttsVoice).build();
+  await client.voice.v2.calls.interactByCallName({
+    sessionId,
+    callName: INBOUND,
+    callPatchRequestBody: { commands },
   });
 }
 
